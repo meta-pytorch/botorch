@@ -10,6 +10,12 @@ from itertools import product
 from random import random
 from unittest import mock
 
+# ``botorch`` imports its submodules lazily. Import ``botorch.optim.optimize`` here,
+# before any test patches ``botorch.optim.initializers.gen_batch_initial_conditions``.
+# If its first import happened inside such a patch, ``botorch.optim.optimize`` would
+# keep the mock as its ``gen_batch_initial_conditions``, and later ``optimize_acqf``
+# calls in the same test session would use the mock to generate initial conditions.
+import botorch.optim.optimize
 import torch
 from botorch.acquisition import analytic, monte_carlo, multi_objective
 from botorch.acquisition.analytic import PosteriorMean
@@ -198,6 +204,14 @@ class TestInitializeQBatch(BotorchTestCase):
             self.assertEqual(ics.shape, torch.Size([2, *batch_shape, 3, 4]))
             with self.assertRaises(RuntimeError):
                 initialize_q_batch(X=X, acq_vals=acq_vals, n=10)
+
+            # ensure a warning rather than an error for non-finite values, e.g. when
+            # the acquisition function evaluates to -inf for all raw samples, see
+            # https://github.com/meta-pytorch/botorch/issues/3335
+            acq_vals = torch.full((5,), -torch.inf, device=self.device, dtype=dtype)
+            with self.assertWarns(BadInitialCandidatesWarning):
+                ics, _ = initialize_q_batch(X=X, acq_vals=acq_vals, n=2)
+            self.assertEqual(ics.shape, torch.Size([2, *batch_shape, 3, 4]))
 
     def test_initialize_q_batch_topn(self):
         for dtype in (torch.float, torch.double):
@@ -1180,6 +1194,13 @@ class TestGenOneShotKGInitialConditions(BotorchTestCase):
                             )
                         )
                         self.assertTrue(torch.all(ics[..., -n_value:, :] == 1))
+        # The patches above must not leak into the default initial condition
+        # generator of ``optimize_acqf`` (see the import of ``botorch.optim.optimize``
+        # at the top of this file).
+        self.assertIs(
+            botorch.optim.optimize.gen_batch_initial_conditions,
+            gen_batch_initial_conditions,
+        )
 
 
 class TestGenOneShotHVKGInitialConditions(BotorchTestCase):

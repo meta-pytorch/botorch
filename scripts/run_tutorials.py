@@ -18,8 +18,15 @@ from memory_profiler import memory_usage
 
 
 # Ignored in smoke tests and full runs
-IGNORE_ALWAYS = {"optimization_issue_diagnostics.ipynb"}
-RUN_IF_SMOKE_TEST_IGNORE_IF_STANDARD = {"robot.ipynb"}  # only used in smoke tests
+IGNORE_ALWAYS = {
+    "optimization_issue_diagnostics.ipynb",
+}
+# Run in smoke-test mode only; skipped in standard/full runs (too slow at full
+# scale for the nightly cron).
+RUN_IF_SMOKE_TEST_IGNORE_IF_STANDARD = {
+    "robot.ipynb",
+    "empirical_gaussian_processes.ipynb",
+}
 
 
 def run_script(

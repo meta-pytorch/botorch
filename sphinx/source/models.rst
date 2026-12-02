@@ -34,6 +34,11 @@ Ensemble Model API
 Models
 -------------------------------------------
 
+Additive GP Models
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. automodule:: botorch.models.additive_gp
+    :members:
+
 Cost Models (for cost-aware optimization)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 .. automodule:: botorch.models.cost
@@ -47,6 +52,23 @@ Contextual GP Models with Aggregate Rewards
 Contextual GP Models with Context Rewards
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 .. automodule:: botorch.models.contextual_multioutput
+    :members:
+
+Empirical GP Models
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. automodule:: botorch.models.empirical_gps.empirical_1d_gp
+    :members:
+
+.. automodule:: botorch.models.empirical_gps.multioutput_empirical_1d_gp
+    :members:
+
+.. automodule:: botorch.models.empirical_gps.multitask_empirical_1d_gp
+    :members:
+
+.. automodule:: botorch.models.empirical_gps.em_empirical_gp
+    :members:
+
+.. automodule:: botorch.models.empirical_gps.em_coordinate_ascent
     :members:
 
 Fully Bayesian GP Models
@@ -94,6 +116,14 @@ Heterogeneous Search Space Multitask GP Models
 .. automodule:: botorch.models.heterogeneous_mtgp
     :members:
 
+Hierarchical Search Space GP Models
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. automodule:: botorch.models.hierarchical.conditional_kernel_gp
+    :members:
+
+.. automodule:: botorch.models.hierarchical.utils
+    :members:
+
 Multi-Fidelity GP Regression Models
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 .. automodule:: botorch.models.gp_regression_fidelity
@@ -112,6 +142,11 @@ Relevance Pursuit Models
 Sparse Axis-Aligned Subspaces (SAAS) GP Models
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 .. automodule:: botorch.models.map_saas
+    :members:
+
+Top-Choice GP Models
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. automodule:: botorch.models.top_choice_gp
     :members:
 
 Variational GP Models
@@ -157,12 +192,18 @@ Kernels
 .. automodule:: botorch.models.kernels.heterogeneous_multitask
 .. autoclass:: MultiTaskConditionalKernel
 
+.. automodule:: botorch.models.kernels.integrated_white_noise
+.. autoclass:: IntegratedWhiteNoiseKernel
+
 Likelihoods
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 .. automodule:: botorch.models.likelihoods.pairwise
     :members:
 
 .. automodule:: botorch.models.likelihoods.sparse_outlier_noise
+    :members:
+
+.. automodule:: botorch.models.likelihoods.top_choice
     :members:
 
 Transforms
@@ -204,7 +245,17 @@ Inducing Point Allocators
     :members:
     :private-members: _pivoted_cholesky_init
 
+Priors
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. automodule:: botorch.models.utils.priors
+    :members:
+
 Other Utilties
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 .. automodule:: botorch.models.utils.assorted
+    :members:
+
+Empirical GP Utilities
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. automodule:: botorch.models.empirical_gps.utils
     :members:

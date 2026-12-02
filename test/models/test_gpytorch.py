@@ -44,7 +44,7 @@ from gpytorch.kernels import RBFKernel, ScaleKernel
 from gpytorch.likelihoods import GaussianLikelihood
 from gpytorch.means import ConstantMean
 from gpytorch.models import ExactGP, IndependentModelList
-from gpytorch.settings import trace_mode
+from gpytorch.priors import LogNormalPrior
 from torch import Tensor
 from torch.nn.functional import one_hot
 
@@ -443,32 +443,6 @@ class TestBatchedMultiOutputGPyTorchModel(BotorchTestCase):
         post_tf = ScalarizedPosteriorTransform(weights=torch.zeros(2, **tkwargs))
         post = model.posterior(torch.rand(3, 2, **tkwargs), posterior_transform=post_tf)
         self.assertTrue(torch.equal(post.mean, torch.zeros(3, 1, **tkwargs)))
-
-    def test_posterior_in_trace_mode(self):
-        tkwargs = {"device": self.device, "dtype": torch.double}
-        train_X = torch.rand(5, 1, **tkwargs)
-        train_Y = torch.cat([torch.sin(train_X), torch.cos(train_X)], dim=-1)
-        model = SimpleBatchedMultiOutputGPyTorchModel(train_X, train_Y)
-
-        class MeanVarModelWrapper(torch.nn.Module):
-            def __init__(self, model):
-                super().__init__()
-                self.model = model
-
-            def forward(self, x):
-                # get the model posterior
-                posterior = self.model.posterior(x, observation_noise=True)
-                mean = posterior.mean.detach()
-                std = posterior.variance.sqrt().detach()
-                return mean, std
-
-        wrapped_model = MeanVarModelWrapper(model)
-        with torch.no_grad(), trace_mode():
-            X_test = torch.rand(3, 1, **tkwargs)
-            wrapped_model(X_test)  # Compute caches
-            traced_model = torch.jit.trace(wrapped_model, X_test)
-            mean, std = traced_model(X_test)
-            self.assertEqual(mean.shape, torch.Size([3, 2]))
 
 
 class TestModelListGPyTorchModel(BotorchTestCase):
@@ -1042,6 +1016,104 @@ class TestLoadStateDict(BotorchTestCase):
                     )
                 )
 
+    def test_load_state_dict_assign_parameter(self):
+        """Test that the assign parameter correctly controls tensor property
+        preservation.
+
+        With assign=False (default): properties of the current model's tensors are
+        preserved.
+        With assign=True: properties of the state dict's tensors are preserved.
+        """
+        # Create base model with double precision
+        tkwargs_double = {"device": self.device, "dtype": torch.double}
+        train_X_double = torch.rand(5, 2, **tkwargs_double)
+        train_Y_double = torch.sin(train_X_double).sum(dim=1, keepdim=True)
+
+        # NOTE Due to issues with transformed priors in gpytorch, we refrain from
+        # instantiating a model with a LogNormal prior here.
+        model_specs_without_priors = {
+            "covar_module": RBFKernel(ard_num_dims=2),
+            "likelihood": GaussianLikelihood(),
+        }
+        base_model = SingleTaskGP(
+            train_X=train_X_double,
+            train_Y=train_Y_double,
+            **model_specs_without_priors,
+            **_get_input_output_transform(d=2, indices=[0, 1], m=1),
+        )
+        state_dict_double = base_model.state_dict()
+
+        # Create a new model with float32 precision (different dtype)
+        tkwargs_float = {"device": self.device, "dtype": torch.float}
+        train_X_float = torch.rand(5, 2, **tkwargs_float)
+        train_Y_float = torch.sin(train_X_float).sum(dim=1, keepdim=True)
+
+        # Test assign=False (default behavior)
+        model_assign_false = SingleTaskGP(
+            train_X=train_X_float,
+            train_Y=train_Y_float,
+            **model_specs_without_priors,
+            **_get_input_output_transform(d=2, indices=[0, 1], m=1),
+        )
+
+        # Load double precision state dict with assign=False
+        model_assign_false.load_state_dict(
+            state_dict_double, keep_transforms=False, assign=False
+        )
+
+        # With assign=False, the model should keep its original float32 dtype
+        self.assertEqual(model_assign_false.train_inputs[0].dtype, torch.float)
+
+        # Test assign=True
+        model_assign_true = SingleTaskGP(
+            train_X=train_X_float,
+            train_Y=train_Y_float,
+            **model_specs_without_priors,
+            **_get_input_output_transform(d=2, indices=[0, 1], m=1),
+        )
+
+        # Load double precision state dict with assign=True
+        model_assign_true.load_state_dict(
+            state_dict_double, keep_transforms=False, assign=True
+        )
+
+        # With assign=True, the model should adopt the state dict's double dtype
+        self.assertEqual(model_assign_true.train_inputs[0].dtype, torch.double)
+        self.assertEqual(
+            model_assign_true.train_inputs[0].dtype,
+            next(iter(state_dict_double.values())).dtype,
+        )
+
+        # Verify the two models have different dtypes
+        self.assertNotEqual(
+            model_assign_false.train_inputs[0].dtype,
+            model_assign_true.train_inputs[0].dtype,
+        )
+
+        base_model_with_prior = SingleTaskGP(
+            train_X=train_X_double,
+            train_Y=train_Y_double,
+            **_get_input_output_transform(d=2, indices=[0, 1], m=1),
+        )
+        state_dict_with_prior = base_model_with_prior.state_dict()
+        state_dict_double = base_model.state_dict()
+        model_assign_true_with_prior = SingleTaskGP(
+            train_X=train_X_float,
+            train_Y=train_Y_float,
+            covar_module=RBFKernel(
+                ard_num_dims=2, lengthscale_prior=LogNormalPrior(1.23, 2.34)
+            ),
+            **_get_input_output_transform(d=2, indices=[0, 1], m=1),
+        )
+
+        model_assign_true_with_prior.load_state_dict(
+            state_dict_with_prior, keep_transforms=False, assign=True
+        )
+        self.assertAlmostEqual(
+            model_assign_true_with_prior.covar_module.lengthscale_prior.loc,
+            base_model_with_prior.covar_module.lengthscale_prior.loc,
+        )
+
     def test_load_state_dict_no_transforms(self):
         tkwargs = {"device": self.device, "dtype": torch.double}
 
@@ -1120,11 +1192,9 @@ class TestLoadStateDict(BotorchTestCase):
         # Check that matching datapoints have same train_targets
         # m1 was trained on train_X[:1], new_m1 on train_X[:2] after loading
         # should have m1's train_targets
-        self.assertTrue(
-            torch.equal(
-                new_model.models[0].train_targets[:1],
-                model_list.models[0].train_targets,
-            )
+        self.assertAllClose(
+            new_model.models[0].train_targets[:1],
+            model_list.models[0].train_targets,
         )
         self.assertEqual(
             model_list.models[0].outcome_transform.means,

@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import partial
-from typing import Any, Mapping, NoReturn
+from typing import Any, NoReturn
 
 import numpy as np
 import numpy.typing as npt
@@ -26,9 +26,11 @@ from botorch.generation.utils import _remove_fixed_features_from_optimization
 from botorch.logging import logger
 from botorch.optim.parameter_constraints import (
     _arrayify,
+    evaluate_feasibility,
     make_scipy_bounds,
     make_scipy_linear_constraints,
     make_scipy_nonlinear_inequality_constraints,
+    project_to_equality_constraints,
 )
 from botorch.optim.stopping import ExpMAStoppingCriterion
 from botorch.optim.utils import (
@@ -43,7 +45,7 @@ from torch import Tensor
 from torch.optim import Optimizer
 
 SCIPY_MIN_VERSION: int = 13
-SCIPY_UNTESTED_VERSION: int = 18
+SCIPY_UNTESTED_VERSION: int = 19
 
 if check_scipy_version_at_least(
     minor=SCIPY_MIN_VERSION
@@ -322,6 +324,23 @@ def gen_candidates_scipy(
                 fixed_features=fixed_features_,
             )
 
+            # Project initial conditions onto the equality constraint
+            # manifold so they satisfy constraints to numerical precision.
+            # MCMC-sampled initial conditions (from HitAndRunPolytopeSampler)
+            # may only approximately satisfy equality constraints.
+            unfixed_eq = _no_fixed_features.equality_constraints
+            if unfixed_eq:
+                candidates_ = project_to_equality_constraints(
+                    X=candidates_, equality_constraints=unfixed_eq
+                )
+                # Re-clamp after projection to stay within bounds.
+                candidates_ = columnwise_clamp(
+                    X=candidates_,
+                    lower=lower_bounds,
+                    upper=upper_bounds,
+                    raise_on_violation=False,
+                )
+
             x0 = candidates_.flatten()
 
             constraints = make_scipy_linear_constraints(
@@ -329,6 +348,7 @@ def gen_candidates_scipy(
                 inequality_constraints=_no_fixed_features.inequality_constraints,
                 equality_constraints=_no_fixed_features.equality_constraints,
             )
+
             if _no_fixed_features.nonlinear_inequality_constraints:
                 # Make sure ``batch_limit`` is 1 for now.
                 if not (len(candidates_.shape) == 3 and candidates_.shape[0] == 1):
@@ -339,11 +359,22 @@ def gen_candidates_scipy(
                 nl_ineq_constraints = (
                     _no_fixed_features.nonlinear_inequality_constraints
                 )
+                # The constraints in ``nl_ineq_constraints`` have already been
+                # transformed by ``_generate_unfixed_nonlin_constraints`` to operate
+                # on the reduced (unfixed) variable and re-insert the fixed features
+                # internally. We therefore must NOT re-apply ``fixed_features`` in the
+                # wrapper, otherwise the fixed features would be inserted twice,
+                # producing a wrongly permuted input to the constraint (see #3332).
+                constraint_f_np_wrapper = partial(
+                    f_np_wrapper,
+                    fixed_features=None,
+                )
                 constraints += make_scipy_nonlinear_inequality_constraints(
                     nonlinear_inequality_constraints=nl_ineq_constraints,
-                    f_np_wrapper=f_np_wrapper_,
+                    f_np_wrapper=constraint_f_np_wrapper,
                     x0=x0,
                     shapeX=candidates_.shape,
+                    validate_feasibility=False,
                 )
 
             x0 = _arrayify(x0)
@@ -381,6 +412,20 @@ def gen_candidates_scipy(
         replace_current_value=False,
     )
     clamped_candidates = clamped_candidates.reshape(original_initial_conditions_shape)
+
+    if nonlinear_inequality_constraints:
+        is_feasible = evaluate_feasibility(
+            X=clamped_candidates,
+            nonlinear_inequality_constraints=nonlinear_inequality_constraints,
+        )
+        if not is_feasible.all():
+            warnings.warn(
+                "The optimizer produced infeasible candidates. "
+                f"{(~is_feasible).sum().item()} out of {is_feasible.numel()} "
+                "batches of candidates were infeasible.",
+                OptimizationWarning,
+                stacklevel=2,
+            )
 
     with torch.no_grad():
         batch_acquisition = acquisition_function(clamped_candidates)

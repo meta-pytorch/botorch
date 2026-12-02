@@ -118,6 +118,36 @@ class TestGenCandidates(TestBaseCandidateGeneration):
     def test_gen_candidates_torch(self):
         self.test_gen_candidates(gen_candidates=gen_candidates_torch)
 
+    def test_gen_candidates_scipy_custom_method_dispatch(self):
+        """Smoke-test the scipy ``_custom`` callable-method path.
+
+        Passing a callable via ``options["method"]`` should reach the user
+        function via scipy's ``_custom`` dispatch. We confirm this minimally:
+        a callable that raises a sentinel exception is passed in, and we
+        assert the exception propagates back out of ``gen_candidates_scipy``.
+
+        If any layer (gen.py extracts/forwards ``method``, minimize_with_timeout
+        forwards ``method``, scipy dispatches to the callable) breaks the chain,
+        this test catches it.
+        """
+
+        class _Reached(Exception):
+            pass
+
+        def custom_method(*args, **kwargs):
+            raise _Reached
+
+        self._setUp(double=True)
+        acqf = qExpectedImprovement(self.model, best_f=self.f_best)
+        with self.assertRaises(_Reached):
+            gen_candidates_scipy(
+                initial_conditions=self.initial_conditions,
+                acquisition_function=acqf,
+                lower_bounds=0,
+                upper_bounds=1,
+                options={"method": custom_method, "maxiter": 1},
+            )
+
     def test_gen_candidates_with_fixed_features(
         self, gen_candidates=gen_candidates_scipy, options=None, timeout_sec=None
     ):
@@ -270,6 +300,39 @@ class TestGenCandidates(TestBaseCandidateGeneration):
             for w in ws
         )
         self.assertTrue(expected_warning_raised)
+
+    def test_gen_candidates_scipy_warns_infeasible_result(self):
+        for dtype in (torch.float, torch.double):
+            initial_conditions = torch.ones(1, 1, 1, device=self.device, dtype=dtype)
+
+            def nonlinear_constraint(x):
+                return 0.2 - x.squeeze(-1)
+
+            result = OptimizeResult(
+                x=torch.full_like(initial_conditions, 0.6).cpu().numpy(),
+                success=False,
+                status=9,
+                message="Iteration limit reached",
+            )
+            with (
+                mock.patch(
+                    "botorch.generation.gen.minimize_with_timeout",
+                    return_value=result,
+                ),
+                self.assertWarnsRegex(
+                    OptimizationWarning,
+                    "The optimizer produced infeasible candidates.",
+                ),
+            ):
+                candidates, _ = gen_candidates_scipy(
+                    initial_conditions=initial_conditions,
+                    acquisition_function=MockAcquisitionFunction(),
+                    lower_bounds=0,
+                    upper_bounds=1,
+                    nonlinear_inequality_constraints=[(nonlinear_constraint, True)],
+                    options={"maxiter": 1},
+                )
+            self.assertAllClose(candidates, torch.full_like(candidates, 0.6))
 
     def test_gen_candidates_scipy_maxiter_behavior(self):
         # Check that no warnings are raised & log produced on hitting maxiter.
