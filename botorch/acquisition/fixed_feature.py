@@ -156,20 +156,14 @@ class FixedFeatureAcquisitionFunction(AbstractAcquisitionFunctionWrapper):
         X_full = self._construct_X_full(X)
         return self.acq_func(X_full)
 
-    @property
-    def X_pending(self):
-        r"""Return the ``X_pending`` of the base acquisition function."""
-        try:
-            return self.acq_func.X_pending
-        except (ValueError, AttributeError):
-            raise ValueError(
-                f"Base acquisition function {type(self.acq_func).__name__} "
-                "does not have an `X_pending` attribute."
-            )
+    def set_X_pending(self, X_pending: Tensor | None) -> None:
+        r"""Sets the ``X_pending`` of the base acquisition function.
 
-    @X_pending.setter
-    def X_pending(self, X_pending: Tensor | None):
-        r"""Sets the ``X_pending`` of the base acquisition function."""
+        Args:
+            X_pending: A ``n x d'``-dim tensor of pending points, excluding the
+                fixed features. These are expanded to the full ``d``-dim input
+                space before being set on the base acquisition function.
+        """
         if X_pending is not None:
             full_X_pending = self._construct_X_full(X_pending)
         else:
