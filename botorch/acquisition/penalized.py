@@ -222,10 +222,15 @@ class PenalizedAcquisitionFunction(AbstractAcquisitionFunctionWrapper):
             penalty_func: The regularization function.
             regularization_parameter: Regularization parameter used in optimization.
         """
-        AcquisitionFunction.__init__(self, model=raw_acqf.model)
         AbstractAcquisitionFunctionWrapper.__init__(self, acq_function=raw_acqf)
+        self.model = raw_acqf.model
         self.penalty_func = penalty_func
         self.regularization_parameter = regularization_parameter
+
+    @property
+    def raw_acqf(self) -> AcquisitionFunction:
+        r"""The raw (unpenalized) acquisition function. Alias for ``acq_func``."""
+        return self.acq_func
 
     def forward(self, X: Tensor) -> Tensor:
         raw_value = self.acq_func(X=X)
