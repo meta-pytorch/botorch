@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 import warnings
 from collections.abc import Callable
-from typing import Any, Union
+from typing import Any
 
 import torch
 from botorch.acquisition.objective import (
@@ -285,7 +285,7 @@ def get_infeasible_cost(
 
 def isinstance_af(
     __obj: object,
-    __class_or_tuple: Union[type, tuple[Union[type, tuple[Any, ...]], ...]],
+    __class_or_tuple: type | tuple[type | tuple[Any, ...], ...],
 ) -> bool:
     r"""A variant of isinstance first checks for the acq_func attribute on wrapped
     acquisition functions."""

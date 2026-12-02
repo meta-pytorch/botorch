@@ -50,7 +50,7 @@ def get_device_of_sequence(values: Sequence[Tensor | float]) -> torch.device:
 
 
 class FixedFeatureAcquisitionFunction(AbstractAcquisitionFunctionWrapper):
-    """A wrapper around AquisitionFunctions to fix a subset of features.
+    """A wrapper around AcquisitionFunctions to fix a subset of features.
 
     Example:
         >>> model = SingleTaskGP(train_X, train_Y)  # d = 5

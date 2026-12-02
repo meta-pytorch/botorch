@@ -17,14 +17,12 @@ from contextlib import ExitStack
 import torch
 from botorch.acquisition.acquisition import AcquisitionFunction
 from botorch.acquisition.wrapper import AbstractAcquisitionFunctionWrapper
-
 from botorch.models.transforms.input import (
     ChainedInputTransform,
     InputTransform,
     Normalize,
     OneHotToNumeric,
 )
-
 from botorch.utils.sampling import draw_sobol_samples
 from torch import Tensor
 from torch.autograd import Function
@@ -262,7 +260,7 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
             transform_on_eval: A boolean indicating whether to apply the
                 transform in eval() mode. Default: True.
             transform_on_fantasize: A boolean indicating whether to apply the
-                transform when called from within a `fantasize` call. Default: True.
+                transform when called from within a ``fantasize`` call. Default: True.
             mc_samples: The number of MC samples.
             resample: A boolean indicating whether to resample base samples
                 at each forward pass.
@@ -363,10 +361,10 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
         r"""Compute dimension-wise probability of rounding up elements of X.
 
         Args:
-            X: a `batch_shape x n x d`-dim tensor
+            X: a ``batch_shape x n x d``-dim tensor
 
         Returns:
-            A `batch_shape x n x n_discrete_indices`-dim tensors of probabilities of
+            A ``batch_shape x n x n_discrete_indices``-dim tensors of probabilities of
                 rounding each index up.
         """
 
@@ -421,8 +419,9 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
             A boolean indicating if the other transform is equivalent.
         """
         return (
-            super().equals(other=other)
-            and torch.equal(self.integer_indices, other.integer_indices)
+            self.state_dict().keys() == other.state_dict().keys()
+            and super().equals(other=other)
+            and self.categorical_features == other.categorical_features
             and self.tau == other.tau
         )
 
@@ -471,7 +470,7 @@ class AnalyticProbabilisticReparameterizationInputTransform(
             transform_on_eval: A boolean indicating whether to apply the
                 transform in eval() mode. Default: True.
             transform_on_fantasize: A boolean indicating whether to apply the
-                transform when called from within a `fantasize` call. Default: True.
+                transform when called from within a ``fantasize`` call. Default: True.
             mc_samples: The number of MC samples.
             resample: A boolean indicating whether to resample base samples
                 at each forward pass.
@@ -550,10 +549,10 @@ class AnalyticProbabilisticReparameterizationInputTransform(
     def get_probs(self, X: Tensor) -> Tensor:
         """
         Args:
-            X: a `batch_shape x n x d`-dim tensor
+            X: a ``batch_shape x n x d``-dim tensor
 
         Returns:
-            A `batch_shape x n_discrete x n`-dim tensors of probabilities of each
+            A ``batch_shape x n_discrete x n``-dim tensors of probabilities of each
                 discrete config under X.
         """
         # note this method should be differentiable
@@ -610,10 +609,11 @@ class AnalyticProbabilisticReparameterizationInputTransform(
         This is not sample-path differentiable.
 
         Args:
-            X: A `batch_shape x 1 x n x d`-dim tensor of inputs.
+            X: A ``batch_shape x 1 x n x d``-dim tensor of inputs.
 
         Returns:
-            A `batch_shape x num_discrete_options x n x d`-dim tensor of rounded inputs.
+            A ``batch_shape x num_discrete_options x n x d``-dim tensor of rounded
+            inputs.
         """
         self._check_input_shape(X)
 
@@ -677,7 +677,7 @@ class MCProbabilisticReparameterizationInputTransform(
             transform_on_eval: A boolean indicating whether to apply the
                 transform in eval() mode. Default: True.
             transform_on_fantasize: A boolean indicating whether to apply the
-                transform when called from within a `fantasize` call. Default: True.
+                transform when called from within a ``fantasize`` call. Default: True.
             mc_samples: The number of MC samples.
             resample: A boolean indicating whether to resample base samples
                 at each forward pass.
@@ -701,10 +701,10 @@ class MCProbabilisticReparameterizationInputTransform(
         This is not sample-path differentiable.
 
         Args:
-            X: A `batch_shape x 1 x n x d`-dim tensor of inputs.
+            X: A ``batch_shape x 1 x n x d``-dim tensor of inputs.
 
         Returns:
-            A `batch_shape x mc_samples x n x d`-dim tensor of rounded inputs.
+            A ``batch_shape x mc_samples x n x d``-dim tensor of rounded inputs.
         """
         self._check_input_shape(X)
 

@@ -31,7 +31,7 @@ class AbstractAcquisitionFunctionWrapper(AcquisitionFunction, ABC):
 
     @property
     def X_pending(self) -> Tensor | None:
-        r"""Return the `X_pending` of the base acquisition function."""
+        r"""Return the ``X_pending`` of the base acquisition function."""
         try:
             return self.acq_func.X_pending
         except (ValueError, AttributeError):
@@ -41,7 +41,7 @@ class AbstractAcquisitionFunctionWrapper(AcquisitionFunction, ABC):
             )
 
     def set_X_pending(self, X_pending: Tensor | None) -> None:
-        r"""Sets the `X_pending` of the base acquisition function."""
+        r"""Sets the ``X_pending`` of the base acquisition function."""
         self.acq_func.set_X_pending(X_pending)
 
     @abstractmethod
@@ -49,11 +49,11 @@ class AbstractAcquisitionFunctionWrapper(AcquisitionFunction, ABC):
         r"""Evaluate the wrapped acquisition function on the candidate set X.
 
         Args:
-            X: A `(b) x q x d`-dim Tensor of `(b)` t-batches with `q` `d`-dim
+            X: A ``(b) x q x d``-dim Tensor of ``(b)`` t-batches with ``q`` ``d``-dim
                 design points each.
 
         Returns:
-            A `(b)`-dim Tensor of acquisition function values at the given
-            design points `X`.
+            A ``(b)``-dim Tensor of acquisition function values at the given
+            design points ``X``.
         """
         pass  # pragma: no cover

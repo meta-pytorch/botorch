@@ -379,6 +379,27 @@ class TestProbabilisticReparameterizationInputTransform(BotorchTestCase):
         tf_mc2.transform(X)
         self.assertFalse(tf_mc1.equals(tf_mc2))
 
+        # test that only one transform having base_samples is not equal
+        tf_mc5 = MCProbabilisticReparameterizationInputTransform(**all_tf_kwargs)
+        self.assertFalse(tf_mc1.equals(tf_mc5))
+        self.assertFalse(tf_mc5.equals(tf_mc1))
+
+        # test transforms without integer indices
+        cat_only_kwargs = all_tf_kwargs_analytic | {"integer_indices": None}
+        tf_cat1 = AnalyticProbabilisticReparameterizationInputTransform(
+            **cat_only_kwargs
+        )
+        tf_cat2 = AnalyticProbabilisticReparameterizationInputTransform(
+            **cat_only_kwargs
+        )
+        self.assertTrue(tf_cat1.equals(tf_cat2))
+        self.assertFalse(tf_cat1.equals(tf_analytic1))
+        self.assertFalse(tf_analytic1.equals(tf_cat1))
+        tf_cat3 = AnalyticProbabilisticReparameterizationInputTransform(
+            **cat_only_kwargs | {"categorical_features": {4: 3, 7: 2}}
+        )
+        self.assertFalse(tf_cat1.equals(tf_cat3))
+
 
 class TestGetProbabilisticReparameterizationInputTransform(BotorchTestCase):
     def test_get_probabilistic_reparameterization_input_transform(self):

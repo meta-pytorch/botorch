@@ -88,7 +88,7 @@ class ProximalAcquisitionFunction(AbstractAcquisitionFunctionWrapper):
         _validate_model(model, proximal_weights)
 
     def set_X_pending(self, X_pending: Tensor | None) -> None:
-        r"""Sets the `X_pending` of the base acquisition function."""
+        r"""Sets the ``X_pending`` of the base acquisition function."""
         raise UnsupportedError(
             "Proximal acquisition function does not support `X_pending`."
         )
