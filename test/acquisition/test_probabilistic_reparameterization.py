@@ -671,6 +671,41 @@ class TestProbabilisticReparameterization(BotorchTestCase):
         self.assertIsNotNone(pr_acqf.one_hot_to_numeric)
         self.assertAllClose(pr_acqf.one_hot_to_numeric(X), X_oh2n)
 
+    def test_probabilistic_reparameterization_gradients_match(self):
+        class _DeterministicAcquisitionFunction(AcquisitionFunction):
+            r"""A simple deterministic acquisition function, for checking gradients."""
+
+            def __init__(self) -> None:
+                super().__init__(model=None)
+
+            def forward(self, X: torch.Tensor) -> torch.Tensor:
+                return (-((X[..., 0] - 0.3) ** 2) + 3.0 * X[..., 1]).sum(dim=-1)
+
+        X = torch.tensor([[[0.5, 0.43]]], **self.tkwargs)
+        for int_ub in (1.0, 10.0):
+            with self.subTest(int_ub=int_ub):
+                torch.manual_seed(0)
+                bounds = torch.tensor([[0.0, 0.0], [1.0, int_ub]], **self.tkwargs)
+                pr_acqf_params = dict(
+                    acq_function=_DeterministicAcquisitionFunction(),
+                    one_hot_bounds=bounds,
+                    integer_indices=[1],
+                    batch_limit=None,
+                    tau=0.1,
+                )
+                pr_analytic = AnalyticProbabilisticReparameterization(**pr_acqf_params)
+                pr_mc = MCProbabilisticReparameterization(
+                    **pr_acqf_params, mc_samples=1024, use_ma_baseline=False
+                )
+
+                X_analytic = X.clone().requires_grad_(True)
+                X_mc = X.clone().requires_grad_(True)
+                grad_analytic = torch.autograd.grad(
+                    pr_analytic(X_analytic).sum(), X_analytic
+                )[0]
+                grad_mc = torch.autograd.grad(pr_mc(X_mc).sum(), X_mc)[0]
+                self.assertAllClose(grad_mc, grad_analytic, rtol=0.1)
+
     def test_probabilistic_reparameterization_optim(self):
         for base_acq_func_cls in (qLogExpectedImprovement, LogExpectedImprovement):
             with self.subTest("binary", base_acq_func_cls=base_acq_func_cls):
