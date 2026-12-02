@@ -264,13 +264,15 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
             mc_samples: The number of MC samples.
             resample: A boolean indicating whether to resample base samples
                 at each forward pass.
-            tau: The temperature parameter.
+            tau: The temperature parameter. Must be positive.
         """
         super().__init__()
         if integer_indices is None and categorical_features is None:
             raise ValueError(
                 "integer_indices and/or categorical_features must be provided."
             )
+        if tau <= 0:
+            raise ValueError(f"tau must be positive (got {tau}).")
         self.transform_on_train = transform_on_train
         self.transform_on_eval = transform_on_eval
         self.transform_on_fantasize = transform_on_fantasize
@@ -283,6 +285,11 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
         )
 
         if integer_indices is not None and len(integer_indices) > 0:
+            if integer_indices != sorted(integer_indices):
+                raise ValueError(
+                    f"{self.__class__.__name__} requires that integer_indices are "
+                    f"sorted in ascending order (got {integer_indices})."
+                )
             error_msg = (
                 f"{self.__class__.__name__} requires that the integer "
                 "parameters are to the right of continuous parameters, and the "
@@ -320,7 +327,7 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
                 raise ValueError(err_msg)
         categorical_starts = []
         categorical_ends = []
-        if self.categorical_features is not None:
+        if categorical_features is not None:
             start = None
             for i, n_categories in categorical_features.items():
                 if start is None:
@@ -374,21 +381,13 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
             X_int = X_prob[..., self.integer_indices]
             X_int_abs = X_int.abs()
             offset = X_int_abs.floor()
-            if self.tau is not None:
-                X_prob[..., self.integer_indices] = torch.sigmoid(
-                    (X_int_abs - offset - 0.5) / self.tau
-                )
-            else:
-                X_prob[..., self.integer_indices] = X_int_abs - offset
+            X_prob[..., self.integer_indices] = torch.sigmoid(
+                (X_int_abs - offset - 0.5) / self.tau
+            )
         # compute probabilities for categoricals
         for start, end in zip(self.categorical_starts, self.categorical_ends):
             X_categ = X_prob[..., start:end]
-            if self.tau is not None:
-                X_prob[..., start:end] = torch.softmax(
-                    (X_categ - 0.5) / self.tau, dim=-1
-                )
-            else:
-                X_prob[..., start:end] = X_categ / X_categ.sum(dim=-1)
+            X_prob[..., start:end] = torch.softmax((X_categ - 0.5) / self.tau, dim=-1)
         return X_prob[..., self.discrete_indices]
 
     def _check_input_shape(self, X: Tensor) -> None:
@@ -474,7 +473,7 @@ class AnalyticProbabilisticReparameterizationInputTransform(
             mc_samples: The number of MC samples.
             resample: A boolean indicating whether to resample base samples
                 at each forward pass.
-            tau: The temperature parameter.
+            tau: The temperature parameter. Must be positive.
         """
         super().__init__(
             one_hot_bounds=one_hot_bounds,
@@ -681,7 +680,7 @@ class MCProbabilisticReparameterizationInputTransform(
             mc_samples: The number of MC samples.
             resample: A boolean indicating whether to resample base samples
                 at each forward pass.
-            tau: The temperature parameter.
+            tau: The temperature parameter. Must be positive.
         """
         super().__init__(
             one_hot_bounds=one_hot_bounds,
@@ -858,6 +857,7 @@ def get_probabilistic_reparameterization_input_transform(
         resample: A boolean indicating whether to resample with MC
             probabilistic reparameterization on each forward pass.
         tau: The temperature parameter used to determine the probabilities.
+            Must be positive.
 
     Returns:
         The probabilistic reparameterization input transformation.
@@ -1027,6 +1027,16 @@ class AbstractProbabilisticReparameterization(AbstractAcquisitionFunctionWrapper
         )
 
     def sample_candidates(self, X: Tensor) -> Tensor:
+        r"""Sample discrete candidates from the distribution parameterized by X.
+
+        Use this to sample valid candidates after optimizing the acquisition function.
+
+        Args:
+            X: A ``batch_shape x d``-dim tensor of distribution parameters.
+
+        Returns:
+            A ``batch_shape x d``-dim tensor of sampled candidates.
+        """
         if "unnormalize" in self.input_transform:
             unnormalized_X = self.input_transform["unnormalize"](X)
         else:
@@ -1097,6 +1107,7 @@ class AnalyticProbabilisticReparameterization(AbstractProbabilisticReparameteriz
             apply_numeric: A boolean indicated if categoricals should be supplied
                 to the underlying acquisition function in numeric representation.
             tau: The temperature parameter used to determine the probabilities.
+                Must be positive.
 
         """
         super().__init__(
@@ -1187,6 +1198,7 @@ class MCProbabilisticReparameterization(AbstractProbabilisticReparameterization)
             use_ma_baseline: A boolean indicating whether to use a moving average
                 baseline for variance reduction.
             tau: The temperature parameter used to determine the probabilities.
+                Must be positive.
             ma_decay: The decay parameter in the moving average baseline.
                 Default: 0.7
             resample: A boolean indicating whether to resample with MC

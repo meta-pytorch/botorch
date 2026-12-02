@@ -133,6 +133,25 @@ class TestProbabilisticReparameterizationInputTransform(BotorchTestCase):
                 **transform_params,
             )
 
+        # integer indices must be sorted
+        with self.assertRaisesRegex(ValueError, "ascending order"):
+            pr_transform_cls(
+                one_hot_bounds=bounds,
+                integer_indices=[3, 2],
+                categorical_features=categorical_features,
+                **transform_params,
+            )
+
+        # tau must be positive
+        for invalid_tau in (0.0, -0.1):
+            with self.assertRaisesRegex(ValueError, "tau must be positive"):
+                pr_transform_cls(
+                    one_hot_bounds=bounds,
+                    integer_indices=integer_indices,
+                    categorical_features=categorical_features,
+                    **(transform_params | {"tau": invalid_tau}),
+                )
+
         # correct construction passes without raising errors
         pr_transform_cls(
             one_hot_bounds=bounds,
