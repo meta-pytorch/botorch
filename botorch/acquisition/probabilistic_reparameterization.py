@@ -545,6 +545,12 @@ class AnalyticProbabilisticReparameterizationInputTransform(
             )
         self.register_buffer("all_discrete_options", all_discrete_options)
 
+    @property
+    def num_discrete_options(self) -> int:
+        r"""The total number of discrete configurations enumerated by the
+        transform."""
+        return self.all_discrete_options.shape[0]
+
     def get_probs(self, X: Tensor) -> Tensor:
         """
         Args:
@@ -706,14 +712,12 @@ class MCProbabilisticReparameterizationInputTransform(
             A ``batch_shape x mc_samples x n x d``-dim tensor of rounded inputs.
         """
         self._check_input_shape(X)
+        assert X.ndim >= 3
 
         X_expanded = X.expand(*X.shape[:-3], self.mc_samples, *X.shape[-2:]).clone()
         X_prob = self.get_rounding_prob(X=X)
         if self.integer_indices is not None:
             X_int = X[..., self.integer_indices].detach()
-            assert X.ndim > 1
-            if X.ndim == 2:
-                X.unsqueeze(-1)
             if (
                 not hasattr(self, "base_samples")
                 or self.base_samples.shape[-2:] != X_int.shape[-2:]
@@ -1103,7 +1107,8 @@ class AnalyticProbabilisticReparameterization(AbstractProbabilisticReparameteriz
             categorical_features: A dictionary mapping indices to cardinalities
                 for the categorical features.
             batch_limit: The chunk size used in evaluating PR to limit memory
-                overhead.
+                overhead. If None, all discrete options are evaluated in a
+                single batch.
             apply_numeric: A boolean indicated if categoricals should be supplied
                 to the underlying acquisition function in numeric representation.
             tau: The temperature parameter used to determine the probabilities.
@@ -1127,6 +1132,8 @@ class AnalyticProbabilisticReparameterization(AbstractProbabilisticReparameteriz
             categorical_features=categorical_features,
             tau=tau,
         )
+        if self.batch_limit is None:
+            self.batch_limit = self.input_transform["round"].num_discrete_options
 
     def forward(self, X: Tensor) -> Tensor:
         r"""Evaluate PR."""

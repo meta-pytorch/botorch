@@ -86,8 +86,6 @@ class FixedFeatureAcquisitionFunction(AbstractAcquisitionFunctionWrapper):
                 to form a tensor with trailing dimension size of ``d_f``.
         """
         AbstractAcquisitionFunctionWrapper.__init__(self, acq_function=acq_function)
-        dtype = torch.float
-        device = torch.device("cpu")
         self.d = d
 
         if isinstance(values, Tensor):

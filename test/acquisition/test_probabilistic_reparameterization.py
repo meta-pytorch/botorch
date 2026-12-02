@@ -727,6 +727,18 @@ class TestProbabilisticReparameterization(BotorchTestCase):
         self.assertAllClose(acq_value_analytic, acq_value_base_mean, rtol=0.1)
         self.assertAllClose(acq_value_mc, acq_value_base_mean, rtol=0.1)
 
+        # test that batch_limit=None evaluates all discrete options in one batch
+        pr_analytic_no_batch_limit = AnalyticProbabilisticReparameterization(
+            **pr_acq_func_params | {"batch_limit": None}
+        )
+        num_discrete_options = 2 ** len(f.discrete_inds)
+        self.assertEqual(
+            pr_analytic_no_batch_limit.input_transform["round"].num_discrete_options,
+            num_discrete_options,
+        )
+        self.assertEqual(pr_analytic_no_batch_limit.batch_limit, num_discrete_options)
+        self.assertAllClose(pr_analytic_no_batch_limit(X), acq_value_analytic)
+
         candidate_analytic, acq_values_analytic = optimize_acqf(
             acq_function=pr_analytic_acq_func,
             bounds=f.bounds,
