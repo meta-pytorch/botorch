@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import torch
@@ -67,6 +67,59 @@ class _NoFixedFeatures:
     inequality_constraints: list[tuple[Tensor, Tensor, float]] | None
     equality_constraints: list[tuple[Tensor, Tensor, float]] | None
     nonlinear_inequality_constraints: list[Callable[[Tensor], Tensor]] | None
+
+
+def _remove_fixed_features_from_constraints(
+    fixed_features: Mapping[int, float | Tensor] | None,
+    d: int,
+    inequality_constraints: list[tuple[Tensor, Tensor, float]] | None,
+    equality_constraints: list[tuple[Tensor, Tensor, float]] | None,
+    nonlinear_inequality_constraints: list[tuple[Callable, bool]] | None,
+) -> tuple[
+    list[tuple[Tensor, Tensor, float]] | None,
+    list[tuple[Tensor, Tensor, float]] | None,
+    list[tuple[Callable, bool]] | None,
+]:
+    r"""Express the constraints in terms of the unfixed features only.
+
+    Args:
+        fixed_features: A dictionary of feature indices to values, see
+            ``_remove_fixed_features_from_optimization``.
+        d: Dimensionality of the original domain.
+        inequality_constraints: Linear inequality constraints over all features.
+        equality_constraints: Linear equality constraints over all features.
+        nonlinear_inequality_constraints: Nonlinear inequality constraints over all
+            features.
+
+    Returns:
+        A tuple of the linear inequality, linear equality and nonlinear inequality
+        constraints over the unfixed features.
+    """
+    if not fixed_features:
+        return (
+            inequality_constraints,
+            equality_constraints,
+            nonlinear_inequality_constraints,
+        )
+    return (
+        _generate_unfixed_lin_constraints(
+            constraints=inequality_constraints,
+            fixed_features=fixed_features,
+            dimension=d,
+            eq=False,
+        ),
+        _generate_unfixed_lin_constraints(
+            constraints=equality_constraints,
+            fixed_features=fixed_features,
+            dimension=d,
+            eq=True,
+        ),
+        _generate_unfixed_nonlin_constraints(
+            constraints=nonlinear_inequality_constraints,
+            fixed_features=fixed_features,
+            dimension=d,
+        ),
+    )
 
 
 def _remove_fixed_features_from_optimization(
@@ -145,22 +198,16 @@ def _remove_fixed_features_from_optimization(
     if isinstance(upper_bounds, Tensor):
         upper_bounds = upper_bounds[..., unfixed_indices]
 
-    inequality_constraints = _generate_unfixed_lin_constraints(
-        constraints=inequality_constraints,
+    (
+        inequality_constraints,
+        equality_constraints,
+        nonlinear_inequality_constraints,
+    ) = _remove_fixed_features_from_constraints(
         fixed_features=fixed_features,
-        dimension=d,
-        eq=False,
-    )
-    equality_constraints = _generate_unfixed_lin_constraints(
-        constraints=equality_constraints,
-        fixed_features=fixed_features,
-        dimension=d,
-        eq=True,
-    )
-    nonlinear_inequality_constraints = _generate_unfixed_nonlin_constraints(
-        constraints=nonlinear_inequality_constraints,
-        fixed_features=fixed_features,
-        dimension=d,
+        d=d,
+        inequality_constraints=inequality_constraints,
+        equality_constraints=equality_constraints,
+        nonlinear_inequality_constraints=nonlinear_inequality_constraints,
     )
     return _NoFixedFeatures(
         acquisition_function=acquisition_function,

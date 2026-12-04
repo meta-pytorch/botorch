@@ -12,7 +12,11 @@ from unittest import mock
 import numpy as np
 import numpy.typing as npt
 import torch
-from botorch.exceptions.errors import CandidateGenerationError, UnsupportedError
+from botorch.exceptions.errors import (
+    CandidateGenerationError,
+    OptimizationGradientError,
+    UnsupportedError,
+)
 from botorch.optim.parameter_constraints import (
     _arrayify,
     _generate_unfixed_lin_constraints,
@@ -21,6 +25,8 @@ from botorch.optim.parameter_constraints import (
     _make_nonlinear_constraints,
     evaluate_feasibility,
     get_constraint_tolerance,
+    make_batched_linear_constraints,
+    make_batched_nonlinear_inequality_constraints,
     make_scipy_bounds,
     make_scipy_linear_constraints,
     make_scipy_nonlinear_inequality_constraints,
@@ -808,6 +814,133 @@ class TestParameterConstraints(BotorchTestCase):
         self.assertEqual(get_constraint_tolerance(dtype=torch.half), 1e-4)
         with self.assertRaisesRegex(ValueError, "Unsupported dtype"):
             get_constraint_tolerance(dtype=torch.long)
+
+
+class TestBatchedConstraints(BotorchTestCase):
+    def test_make_batched_linear_constraints(self):
+        q, d, k = 2, 3, 4
+        X = np.random.RandomState(0).rand(k, q * d)
+        # x[0, 0] + 2 x[1, 2] >= 0.5 (inter-point), x[:, 1] >= 0.1 (intra-point)
+        ineq = [
+            (torch.tensor([[0, 0], [1, 2]]), torch.tensor([1.0, 2.0]), 0.5),
+            (torch.tensor([1]), torch.tensor([1.0]), 0.1),
+        ]
+        eq = [(torch.tensor([0, 1]), torch.tensor([1.0, -1.0]), 0.0)]
+        constraints = make_batched_linear_constraints(
+            q=q, d=d, inequality_constraints=ineq, equality_constraints=eq
+        )
+        self.assertEqual([c["type"] for c in constraints], ["ineq", "eq"])
+        # compare with the scipy constraints for a single restart
+        scipy_lcs = make_scipy_linear_constraints(
+            shapeX=torch.Size([1, q, d]),
+            inequality_constraints=ineq,
+            equality_constraints=eq,
+        )
+        for con, lc in zip(constraints, scipy_lcs):
+            vals, jac = con["fun"](X)
+            A = lc.A.toarray()
+            self.assertEqual(vals.shape, (k, A.shape[0]))
+            self.assertEqual(jac.shape, (k, A.shape[0], q * d))
+            self.assertAllClose(vals, X @ A.T - lc.lb)
+            self.assertAllClose(jac, np.broadcast_to(A, jac.shape))
+
+        self.assertEqual(make_batched_linear_constraints(q=q, d=d), [])
+
+    def test_make_batched_linear_constraints_two_sided(self):
+        # Constraints with two finite sides are split into two inequalities.
+        lc = LinearConstraint(
+            sparse.coo_array(np.array([[1.0, 0.0, 0.0, 0.0]])), lb=[-1.0], ub=[2.0]
+        )
+        with mock.patch(
+            "botorch.optim.parameter_constraints.make_scipy_linear_constraints",
+            return_value=[lc],
+        ):
+            constraints = make_batched_linear_constraints(q=1, d=4)
+        X = np.array([[0.5, 0, 0, 0], [3.0, 0, 0, 0]])
+        values = np.concatenate([c["fun"](X)[0] for c in constraints], axis=1)
+        self.assertAllClose(values, np.array([[1.5, 1.5], [4.0, -1.0]]))
+        self.assertTrue(all(c["type"] == "ineq" for c in constraints))
+
+    def test_make_batched_nonlinear_inequality_constraints(self):
+        k, q, d = 3, 2, 3
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        X = np.random.RandomState(0).rand(k, q * d)
+
+        def intra(x):  # one point, d
+            return 2.0 - (x**2).sum()
+
+        def inter(x):  # one restart, q x d
+            return x[0, 0] - x[1, 1] * x[1, 2]
+
+        def one_element(x):  # a one-element tensor instead of a scalar
+            return 1.0 - x.sum(dim=-1, keepdim=True)
+
+        for nlc, is_intrapoint, m in (
+            (intra, True, q),
+            (inter, False, 1),
+            (one_element, True, q),
+        ):
+            (con,) = make_batched_nonlinear_inequality_constraints(
+                [(nlc, is_intrapoint)], q=q, d=d, **tkwargs
+            )
+            self.assertEqual(con["type"], "ineq")
+            vals, jac = con["fun"](X)
+            self.assertEqual(vals.shape, (k, m))
+            self.assertEqual(jac.shape, (k, m, q * d))
+            for i in range(k):
+                Xi = torch.tensor(X[i], **tkwargs).view(q, d)
+                if is_intrapoint:
+                    expected = torch.stack([nlc(x) for x in Xi])
+                else:
+                    expected = nlc(Xi).view(1)
+                self.assertAllClose(vals[i], expected.reshape(-1).cpu().numpy())
+                # The Jacobian is the one of the corresponding single-restart
+                # (flattened) constraint.
+                for j in range(m):
+                    x_flat = torch.tensor(X[i], **tkwargs).requires_grad_(True)
+                    if is_intrapoint:
+                        val = nlc(x_flat.view(q, d)[j])
+                    else:
+                        val = nlc(x_flat.view(q, d))
+                    (grad,) = torch.autograd.grad(val, x_flat)
+                    self.assertAllClose(jac[i, j], grad.cpu().numpy())
+
+    def test_make_batched_nonlinear_inequality_constraints_callables(self):
+        X = np.random.RandomState(0).rand(3, 2)
+
+        # callables are called point by point, they may use any torch operation
+        def with_item(x):
+            return 1.0 - x.sum() * (1 + 0 * x[0].item())
+
+        (con,) = make_batched_nonlinear_inequality_constraints(
+            [(with_item, True)], q=1, d=2
+        )
+        vals, _ = con["fun"](X)
+        self.assertAllClose(vals, 1.0 - X.sum(-1, keepdims=True))
+
+        # errors in the callable are raised, as well as more than one value
+        def broken(x):
+            raise RuntimeError("broken constraint")
+
+        for nlc in (broken, lambda x: x):
+            (con,) = make_batched_nonlinear_inequality_constraints(
+                [(nlc, True)], q=1, d=2
+            )
+            with self.assertRaises(RuntimeError):
+                con["fun"](X)
+
+    def test_make_batched_nonlinear_inequality_constraints_errors(self):
+        with self.assertRaisesRegex(ValueError, "has to be a tuple, got"):
+            make_batched_nonlinear_inequality_constraints([lambda x: x.sum()], q=1, d=2)
+        with self.assertRaisesRegex(ValueError, "tuple of length 2"):
+            make_batched_nonlinear_inequality_constraints(
+                [(lambda x: x.sum(), True, 1)], q=1, d=2
+            )
+        (con,) = make_batched_nonlinear_inequality_constraints(
+            [(lambda x: (x * float("nan")).sum(), True)], q=1, d=2
+        )
+        with self.assertRaises(OptimizationGradientError):
+            con["fun"](np.zeros((1, 2)))
 
 
 class TestMakeScipyBounds(BotorchTestCase):
