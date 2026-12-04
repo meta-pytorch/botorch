@@ -1,10 +1,13 @@
-# noqa
-# flake8: noqa
-# @lint-ignore-every LICENSELINT
-"""
-Batched SLSQP: a lockstep driver around scipy's reverse-communication SLSQP.
+#!/usr/bin/env python3
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
 
-scipy's SLSQP core does not evaluate anything itself. It returns with a ``mode``
+r"""
+Batched SLSQP: a lockstep driver around SciPy's reverse-communication SLSQP.
+
+SciPy's SLSQP core does not evaluate anything itself. It returns with a ``mode``
 asking for the function and constraint values (``mode == 1``) or for the gradient
 and constraint normals (``mode == -1``) and is re-entered with the answer. All of
 its state lives in explicit objects. Hence, ``b`` independent SLSQP solves can be
@@ -14,36 +17,36 @@ acquisition function call), and scatter the answers back. In contrast to summing
 the restarts into one big problem, the solves stay fully independent (own BFGS
 matrix, merit function, line search and stopping test).
 
-This file is written such that it explicitly supports all scipy versions
-from 1.13 to 1.18.
-This file might break for higher versions, as it uses internal APIs.
-In scipy 1.16 the core of SLSQP was ported from FORTRAN to C, changing its
-interface (explicit state dictionary instead of many scalar arguments, no
-augmented gradient / constraint matrix); we handle both.
+This file explicitly supports all SciPy versions from 1.13 to 1.18. It might
+break for higher versions, as it uses internal APIs. In SciPy 1.16 the core of
+SLSQP was ported from FORTRAN to C, changing its interface (explicit state
+dictionary instead of many scalar arguments, no augmented gradient / constraint
+matrix); we handle both.
 """
 
-# The structure of the optimization loop follows ``_minimize_slsqp`` of SciPy,
-# whose license is reproduced below.
-
+# The optimization loop in ``_minimize_slsqp_batched`` and the workspace sizes in
+# ``OptimState`` are derived from ``scipy.optimize._slsqp_py._minimize_slsqp``,
+# which is licensed as follows.
+#
 # Copyright (c) 2001-2002 Enthought, Inc. 2003, SciPy Developers.
 # All rights reserved.
-
+#
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
 # are met:
-
+#
 # 1. Redistributions of source code must retain the above copyright
 #    notice, this list of conditions and the following disclaimer.
-
+#
 # 2. Redistributions in binary form must reproduce the above
 #    copyright notice, this list of conditions and the following
 #    disclaimer in the documentation and/or other materials provided
 #    with the distribution.
-
+#
 # 3. Neither the name of the copyright holder nor the names of its
 #    contributors may be used to endorse or promote products derived
 #    from this software without specific prior written permission.
-
+#
 # THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
 # "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
 # LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
@@ -56,9 +59,13 @@ augmented gradient / constraint matrix); we handle both.
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-import typing as tp
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from typing import Any, Literal, TypedDict
 
 import numpy as np
+from botorch.optim.utils import check_scipy_version_at_least
 from scipy.optimize._constraints import old_bound_to_new
 from scipy.optimize._optimize import (
     _call_callback_maybe_halt,
@@ -67,9 +74,7 @@ from scipy.optimize._optimize import (
     OptimizeResult,
 )
 
-from .utils import check_scipy_version_at_least
-
-__all__ = ["fmin_slsqp_batched"]
+__all__ = ["BatchedConstraint", "fmin_slsqp_batched"]
 
 uses_c_implementation = check_scipy_version_at_least(minor=16)
 
@@ -85,7 +90,7 @@ else:  # pragma: no cover
 
 
 # Same as in ``scipy.optimize._slsqp_py._minimize_slsqp``. A row whose
-# optimization is halted by the callback ends with mode -1 or 1, as in scipy.
+# optimization is halted by the callback ends with mode -1 or 1, as in SciPy.
 exit_modes = {
     -1: "Gradient evaluation required (g & a)",
     0: "Optimization terminated successfully",
@@ -100,17 +105,24 @@ exit_modes = {
     9: "Iteration limit reached",
 }
 
-# A batched constraint is a dict ``{"type": "eq" | "ineq", "fun": fun}``, where
-# ``fun(X)`` maps a [k, n] array to ``(c, J)`` with values ``c`` of shape [k, m_c]
-# and Jacobians ``J`` of shape [k, m_c, n]. Inequalities are ``c >= 0``,
-# equalities are ``c == 0``.
-BatchedConstraint = dict
+
+class BatchedConstraint(TypedDict):
+    r"""A constraint for ``fmin_slsqp_batched``, shared by all rows.
+
+    ``fun`` maps an array of shape ``k x n`` (``k`` rows) to the tuple of the
+    constraint values ``c`` of shape ``k x m_c`` and their Jacobians of shape
+    ``k x m_c x n``. ``m_c`` has to be the same for all calls. As in SciPy,
+    inequality constraints mean ``c >= 0`` and equality constraints ``c == 0``.
+    """
+
+    type: Literal["eq", "ineq"]
+    fun: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]]
 
 
 class OptimState:
-    """All memory one SLSQP solve needs between re-entries into the core.
+    r"""All memory one SLSQP solve needs between re-entries into the core.
 
-    Hides the differences between the FORTRAN (scipy < 1.16) and C core.
+    Hides the differences between the FORTRAN (scipy < 1.16) and the C core.
     """
 
     def __init__(
@@ -120,12 +132,23 @@ class OptimState:
         meq: int,
         maxiter: int,
         ftol: float,
-    ):
+        cache: tuple[float, np.ndarray, np.ndarray, np.ndarray],
+    ) -> None:
+        r"""Initialize the state of one SLSQP solve.
+
+        Args:
+            x0: The starting point of shape ``n``.
+            m: The total number of constraints.
+            meq: The number of equality constraints.
+            maxiter: The maximum number of iterations.
+            ftol: The precision target of the stopping criterion.
+            cache: The function value, gradient, constraint values and constraint
+                Jacobian at ``x0``, which are passed to the core in its first call.
+        """
         n = len(x0)
         self.n, self.m, self.meq = n, m, meq
         self.x = np.array(x0, dtype=np.float64)
         self.fx = 0.0
-        self.fun_calls = 0  # number of rows evaluated by ``func`` for this state
         self.nfev = 0  # number of function values passed to the core
         self.njev = 0  # number of gradients passed to the core
         self.prev_iteration = 0
@@ -133,8 +156,8 @@ class OptimState:
         # f, g and the constraints are computed together, the last ones are
         # cached as the core usually asks for the gradient at the point at which
         # it just asked for the function value.
-        self.cache_x = None
-        self.cache = None
+        self.cache_x = self.x.copy()
+        self.cache = cache
         if uses_c_implementation:
             self.g = np.zeros(n)
             self.C = np.zeros([max(1, m), n], dtype=np.float64, order="F")
@@ -208,9 +231,18 @@ class OptimState:
             self.mode_arr = np.array(0, int)
             self.scalars = [np.array(0, float) for _ in range(10)]  # alpha ... tol
             self.int_scalars = [np.array(0, int) for _ in range(8)]  # iexact ... n3
+        # mode 0 on entry: the core needs f, g, c and the normals at x0
+        f, g, c, J = cache
+        self.set_values(f, c)
+        self.set_gradients(g, J)
 
     def set_values(self, f: float, c: np.ndarray) -> None:
-        """Answer a ``mode == 1`` request: function and constraint values."""
+        r"""Answer a ``mode == 1`` request: function and constraint values.
+
+        Args:
+            f: The function value.
+            c: The constraint values of shape ``m``.
+        """
         self.nfev += 1
         self.fx = float(f)
         if self.m:
@@ -220,7 +252,12 @@ class OptimState:
                 self.c[:] = c
 
     def set_gradients(self, g: np.ndarray, J: np.ndarray) -> None:
-        """Answer a ``mode == -1`` request: gradient and constraint normals."""
+        r"""Answer a ``mode == -1`` request: gradient and constraint normals.
+
+        Args:
+            g: The gradient of shape ``n``.
+            J: The constraint Jacobian of shape ``m x n``.
+        """
         self.njev += 1
         if uses_c_implementation:
             self.g[:] = g
@@ -232,7 +269,16 @@ class OptimState:
                 self.a[: self.m, : self.n] = J
 
     def step(self, xl: np.ndarray, xu: np.ndarray) -> int:
-        """Run the core until it needs an evaluation or is done, return its mode."""
+        r"""Run the core until it needs an evaluation or is done.
+
+        Args:
+            xl: The lower bounds of shape ``n``, NaN where unbounded.
+            xu: The upper bounds of shape ``n``, NaN where unbounded.
+
+        Returns:
+            The mode of the core: 1 if it needs the function and constraint values
+            at ``self.x``, -1 if it needs the gradients, otherwise it is done.
+        """
         if uses_c_implementation:
             slsqp(
                 self.state_dict,
@@ -270,93 +316,81 @@ class OptimState:
 
     @property
     def mode(self) -> int:
+        r"""The mode of the core, see ``step``."""
         if uses_c_implementation:
             return int(self.state_dict["mode"])
         return int(self.mode_arr)  # pragma: no cover
 
     @property
     def iteration(self) -> int:
+        r"""The number of (major) iterations so far."""
         if uses_c_implementation:
             return int(self.state_dict["iter"])
         return int(self.majiter)  # pragma: no cover
 
     @property
     def jac(self) -> np.ndarray:
+        r"""The gradient at the current point."""
         return self.g[: self.n].copy()
 
     @property
     def multipliers(self) -> np.ndarray | None:
-        """The KKT multipliers of the constraints (not available before 1.16)."""
+        r"""The KKT multipliers of the constraints (not available before 1.16)."""
         if uses_c_implementation:
             return self.mult[: self.m].copy()
         return None  # pragma: no cover
 
 
 def fmin_slsqp_batched(
-    func: tp.Callable[..., tuple[np.ndarray, np.ndarray]],
+    func: Callable[..., tuple[np.ndarray, np.ndarray]],
     x0: np.ndarray,
-    bounds: tp.Sequence[tuple[float | None, float | None]] | None = None,
-    constraints: tp.Sequence[BatchedConstraint] = (),
+    bounds: Sequence[tuple[float | None, float | None]] | None = None,
+    constraints: Sequence[BatchedConstraint] = (),
     maxiter: int = 100,
     ftol: float | None = None,
     tol: float | None = None,
     disp: bool = False,
-    callback: tp.Callable | None = None,
+    callback: Callable | None = None,
     pass_batch_indices: bool = False,
-):
-    """
-    Minimize multiple inputs to a batched function ``func`` using the SLSQP
-    algorithm, subject to (batched) constraints.
-    We minimize multiple inputs to the function at once (by providing a 2d array
-    of shape [b, n]). Each row is optimized as an independent problem with its own
-    SLSQP state, but all evaluations requested at the same time are made with one
-    call to ``func``.
-    We assume that the function ``func`` is batched, i.e. it will return a 1d array
-    of shape [k,] of independent function values and a 2d array of shape [k, n] of
-    gradients, when passed a 2d array of shape [k, n], ``k <= b``.
+) -> tuple[np.ndarray, np.ndarray, list[OptimizeResult]]:
+    r"""Minimize a batched function with SLSQP, subject to batched constraints.
 
-    Parameters
-    ----------
-    func : callable
-        Function to minimize, ``func(X) -> (f, g)``, see above.
-    x0 : ndarray
-        Initial guesses of shape [b, n].
-    bounds : list, optional
-        ``(min, max)`` pairs for each element in ``x``, defining
-        the bounds on that parameter, shared by all rows. Use None or +-inf for one
-        of ``min`` or ``max`` when there is no bound in that direction.
-    constraints : sequence of dict, optional
-        Constraints shared (as functions) by all rows. Each is a dict with keys
-        ``"type"`` (``"eq"`` or ``"ineq"``) and ``"fun"``. ``fun`` is batched:
-        it maps an array [k, n] to ``(c, J)`` with the constraint values ``c`` of
-        shape [k, m_c] and their Jacobians ``J`` of shape [k, m_c, n]. As in
-        scipy, inequality constraints mean ``c >= 0``, equality constraints
-        ``c == 0``. ``m_c`` has to be the same for all calls.
-    maxiter : int, optional
-        Maximum number of iterations (per row).
-    ftol : float, optional
-        Precision target for the value of f in the stopping criterion, see
-        ``scipy.optimize.minimize(..., method="SLSQP")``. Default is 1e-6.
-    tol : float, optional
-        An alias for ``ftol``, used if ``ftol`` is not given (as the ``tol``
-        argument of ``scipy.optimize.minimize`` for SLSQP).
-    disp : bool, optional
-        If True, print a convergence message for each row.
-    callback : callable, optional
-        Called after each iteration of each row as ``callback(xk)``, where ``xk``
-        is the current parameter vector of that row, or as
-        ``callback(intermediate_result)`` (see ``scipy.optimize.minimize``). It
-        can halt the optimization of that row by raising ``StopIteration``.
-    pass_batch_indices : bool
-        If True, ``func`` is called with an additional kwarg ``batch_indices``,
-        a list that is as long as the current batch is wide, and indexes into the
-        original batch specified via ``x0``.
+    Each of the ``b`` rows of ``x0`` is optimized as an independent problem with
+    its own SLSQP state, but all evaluations requested at the same time are made
+    with one call to ``func``. We assume that ``func`` is batched, i.e. that it
+    returns an array of shape ``k`` of independent function values and an array
+    of shape ``k x n`` of gradients, when passed an array of shape ``k x n``,
+    ``k <= b``.
 
-    Returns
-    -------
-    xs, fs, results
-        The stacked solutions [b, n], the stacked function values [b] and a list
-        of ``b`` ``scipy.optimize.OptimizeResult``.
+    Args:
+        func: The function to minimize, ``func(X) -> (f, g)``, see above.
+        x0: The starting points of shape ``b x n``.
+        bounds: ``(min, max)`` pairs for each element of a row, shared by all
+            rows. Use None or +-inf for one of ``min`` or ``max`` when there is no
+            bound in that direction.
+        constraints: Constraints shared (as functions) by all rows, see
+            ``BatchedConstraint``.
+        maxiter: The maximum number of iterations (per row).
+        ftol: The precision target for the value of ``f`` in the stopping
+            criterion, see ``scipy.optimize.minimize(..., method="SLSQP")``.
+            Default is 1e-6.
+        tol: An alias for ``ftol``, used if ``ftol`` is not given (as the ``tol``
+            argument of ``scipy.optimize.minimize`` for SLSQP).
+        disp: If True, print a convergence message for each row.
+        callback: Called after each iteration of each row as ``callback(xk)``,
+            where ``xk`` is the current point of that row, or as
+            ``callback(intermediate_result)`` (see ``scipy.optimize.minimize``).
+            It can halt the optimization of that row by raising ``StopIteration``.
+        pass_batch_indices: If True, ``func`` is called with an additional kwarg
+            ``batch_indices``, a list as long as the current batch, which indexes
+            into the original batch given by ``x0``.
+
+    Returns:
+        A three-element tuple containing
+
+        - The solutions of shape ``b x n``.
+        - The function values at the solutions of shape ``b``.
+        - A list of ``b`` ``scipy.optimize.OptimizeResult``.
     """
     # build options
     callback = _wrap_callback(callback)
@@ -380,43 +414,40 @@ def fmin_slsqp_batched(
 
 
 def _minimize_slsqp_batched(
-    fun: tp.Callable[..., tuple[np.ndarray, np.ndarray]],
-    x0,
-    bounds=None,
-    constraints: tp.Sequence[BatchedConstraint] = (),
+    fun: Callable[..., tuple[np.ndarray, np.ndarray]],
+    x0: np.ndarray,
+    bounds: Sequence[tuple[float | None, float | None]] | None = None,
+    constraints: Sequence[BatchedConstraint] = (),
     maxiter: int = 100,
     ftol: float = 1e-6,
     disp: bool = False,
-    callback=None,
+    callback: Callable | None = None,
     pass_batch_indices: bool = False,
-    **unknown_options,
+    **unknown_options: Any,
 ) -> list[OptimizeResult]:
-    """
-    Minimize a scalar function of one or more variables using Sequential
-    Least Squares Programming (SLSQP), for a batch of independent problems.
+    r"""Minimize a batch of independent problems with SLSQP.
 
-    Options
-    -------
-    fun: callable[np.ndarray] -> tuple[np.ndarray, np.ndarray]
-        accepts a batch of inputs [k, n] and returns a batch of outputs [k]
-        and gradients [k, n] as a tuple
-    bounds: list[tuple[float, float]], optional
-        ``(min, max)`` pairs for each element in ``x``.
-    constraints: sequence of dict, optional
-        Batched constraints, see ``fmin_slsqp_batched``.
-    maxiter : int
-        Maximum number of iterations.
-    ftol : float
-        Precision target for the value of f in the stopping criterion.
-    disp : bool
-        If True, print a convergence message for each row.
-    callback : callable, optional
-        A "wrapped" callback function called after each iteration
-        for each batch item, see ``fmin_slsqp_batched``.
-    pass_batch_indices : bool
-        If True, fun is called with an additional kwargs ``batch_indices``,
-        which is a list that is as long as the current batch is wide,
-        and indexes into the original batch specified via ``x0``.
+    This follows ``scipy.optimize._slsqp_py._minimize_slsqp``, with one SLSQP
+    state per row of ``x0``.
+
+    Args:
+        fun: Accepts a batch of inputs of shape ``k x n`` and returns the tuple of
+            the function values of shape ``k`` and gradients of shape ``k x n``.
+        x0: The starting points of shape ``b x n``.
+        bounds: ``(min, max)`` pairs for each element of a row.
+        constraints: Batched constraints, see ``BatchedConstraint``.
+        maxiter: The maximum number of iterations.
+        ftol: The precision target for the value of ``f`` in the stopping
+            criterion.
+        disp: If True, print a convergence message for each row.
+        callback: A "wrapped" callback function called after each iteration
+            for each row, see ``fmin_slsqp_batched``.
+        pass_batch_indices: If True, ``fun`` is called with an additional kwarg
+            ``batch_indices``, see ``fmin_slsqp_batched``.
+        unknown_options: Unknown options, which raise a warning (as in SciPy).
+
+    Returns:
+        A list of ``b`` ``scipy.optimize.OptimizeResult``.
     """
     _check_unknown_options(unknown_options)
 
@@ -424,7 +455,7 @@ def _minimize_slsqp_batched(
     assert x0s.ndim == 2, "x0 must be a 2-D array"
     (b, n) = x0s.shape
 
-    # Decompose bounds into lower and upper bounds, as scipy does.
+    # Decompose bounds into lower and upper bounds, as SciPy does.
     if bounds is None or len(bounds) == 0:
         lo, hi = np.full(n, -np.inf), np.full(n, np.inf)
     elif len(bounds) != n:
@@ -440,7 +471,7 @@ def _minimize_slsqp_batched(
     xu = np.where(np.isfinite(hi), hi, np.nan)
 
     # gh11403 SLSQP sometimes exceeds bounds by 1 or 2 ULP, make sure this
-    # doesn't get sent to the func/grad evaluator (as done in scipy).
+    # doesn't get sent to the func/grad evaluator (as done in SciPy).
     def clip(x: np.ndarray) -> np.ndarray:
         return np.clip(x, lo, hi)
 
@@ -448,8 +479,10 @@ def _minimize_slsqp_batched(
     eq_funs = [c["fun"] for c in constraints if c["type"].lower() == "eq"]
     ineq_funs = [c["fun"] for c in constraints if c["type"].lower() == "ineq"]
 
-    def func_and_grad_and_constraints(X: np.ndarray, batch_indices: list[int]):
-        """f [k], g [k, n], c_eq [k, meq], c [k, m], J [k, m, n] for the rows of X."""
+    def func_and_grad_and_constraints(
+        X: np.ndarray, batch_indices: list[int]
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
+        """f [k], g [k, n], c [k, m], J [k, m, n] and meq for the rows of X."""
         if pass_batch_indices:
             f, g = fun(X, batch_indices=batch_indices)
         else:
@@ -473,17 +506,17 @@ def _minimize_slsqp_batched(
     # This also tells us the number of constraints.
     X0 = clip(x0s)
     f0, g0, c0, J0, meq = func_and_grad_and_constraints(X0, list(range(b)))
-    m = c0.shape[1]
-
-    states = []
-    for i in range(b):
-        state = OptimState(X0[i], m=m, meq=meq, maxiter=maxiter, ftol=ftol)
-        state.cache_x = X0[i].copy()
-        state.cache = (f0[i], g0[i], c0[i], J0[i])
-        state.fun_calls = 1
-        state.set_values(f0[i], c0[i])
-        state.set_gradients(g0[i], J0[i])
-        states.append(state)
+    states = [
+        OptimState(
+            X0[i],
+            m=c0.shape[1],
+            meq=meq,
+            maxiter=maxiter,
+            ftol=ftol,
+            cache=(f0[i], g0[i], c0[i], J0[i]),
+        )
+        for i in range(b)
+    ]
 
     while not all(state.done for state in states):
         # step every live state until it needs an evaluation (or is done)
@@ -491,9 +524,8 @@ def _minimize_slsqp_batched(
         do_forward = []
         for i in stepped:
             state = states[i]
-            if abs(state.step(xl, xu)) == 1 and (
-                state.cache_x is None
-                or not np.array_equal(state.cache_x, clip(state.x))
+            if abs(state.step(xl, xu)) == 1 and not np.array_equal(
+                state.cache_x, clip(state.x)
             ):
                 do_forward.append(i)
 
@@ -511,7 +543,6 @@ def _minimize_slsqp_batched(
                     total_c[func_i],
                     total_J[func_i],
                 )
-                states[i].fun_calls += 1
 
         for i in stepped:
             state = states[i]

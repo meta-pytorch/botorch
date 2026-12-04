@@ -696,6 +696,7 @@ class TestBatchedSLSQP(BotorchTestCase):
                 ics=self.ics[i : i + 1],
                 fixed_features={1: fixed_values[i].item()},
                 inequality_constraints=ineq,
+                use_parallel_mode=False,
             )
             self.assertAllClose(cands[i : i + 1], expected, atol=1e-6)
             self.assertAllClose(values[i], expected_value[0], atol=1e-8)
@@ -733,41 +734,49 @@ class TestBatchedSLSQP(BotorchTestCase):
                     )
 
     def test_can_use_batched_slsqp(self):
-        self.assertTrue(can_use_batched_slsqp(options={}))
-        self.assertTrue(can_use_batched_slsqp(options={"maxiter": 5, "ftol": 1e-3}))
+        ineq = [(torch.tensor([1, 2]), torch.ones(2), 1.0)]
+        inter_point_eq = [(torch.tensor([[0, 1], [1, 2]]), torch.ones(2), 1.0)]
+        nonlin = [(lambda x: x.sum(), True)]
+
+        def can_use(options=None, **kwargs):
+            kwargs.setdefault("inequality_constraints", ineq)
+            return can_use_batched_slsqp(options=options or {}, **kwargs)
+
+        self.assertTrue(can_use())
+        self.assertTrue(can_use(options={"maxiter": 5, "ftol": 1e-3}))
+        # ``tol`` is an alias for ``ftol``
+        self.assertTrue(can_use(options={"tol": 1e-8}))
         self.assertTrue(
-            can_use_batched_slsqp(
+            can_use(
                 options={"method": "SLSQP"},
                 fixed_features={0: 1.0, 1: torch.tensor(2.0)},
             )
         )
-        self.assertFalse(can_use_batched_slsqp(options={"method": "L-BFGS-B"}))
-        self.assertFalse(can_use_batched_slsqp(options={}, timeout_sec=1.0))
-        self.assertFalse(can_use_batched_slsqp(options={"maxfun": 5}))
-        # ``tol`` is an alias for ``ftol``
-        self.assertTrue(can_use_batched_slsqp(options={"tol": 1e-8}))
+        self.assertTrue(can_use(nonlinear_inequality_constraints=nonlin))
+        # SLSQP is only the default with constraints
+        self.assertFalse(can_use(inequality_constraints=None))
+        self.assertTrue(
+            can_use(inequality_constraints=None, options={"method": "SLSQP"})
+        )
+        self.assertFalse(can_use(options={"method": "L-BFGS-B"}))
+        self.assertFalse(can_use(timeout_sec=1.0))
+        self.assertFalse(can_use(options={"maxfun": 5}))
+        self.assertFalse(can_use(options={"with_grad": False}))
         # batch shaped fixed features are fine, as long as they do not enter the
         # constraints
-        ineq = [(torch.tensor([1, 2]), torch.ones(2), 1.0)]
-        inter_point_eq = [(torch.tensor([[0, 1], [1, 2]]), torch.ones(2), 1.0)]
         batch_ff = {0: torch.ones(2)}
-        self.assertTrue(can_use_batched_slsqp(options={}, fixed_features=batch_ff))
         self.assertTrue(
-            can_use_batched_slsqp(
-                options={},
-                fixed_features=batch_ff,
-                inequality_constraints=ineq,
-                equality_constraints=inter_point_eq,
-            )
+            can_use(fixed_features=batch_ff, equality_constraints=inter_point_eq)
         )
         for kwargs in (
             {"inequality_constraints": ineq},
             {"equality_constraints": inter_point_eq},
-            {"nonlinear_inequality_constraints": [(lambda x: x.sum(), True)]},
+            {"nonlinear_inequality_constraints": nonlin},
         ):
             self.assertFalse(
-                can_use_batched_slsqp(
-                    options={}, fixed_features={1: torch.ones(2)}, **kwargs
+                can_use(
+                    fixed_features={1: torch.ones(2)},
+                    **{"inequality_constraints": None, **kwargs},
                 )
             )
 

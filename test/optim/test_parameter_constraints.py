@@ -6,6 +6,7 @@
 
 import warnings
 from collections.abc import Callable
+from contextlib import nullcontext
 from itertools import product
 from unittest import mock
 
@@ -906,40 +907,74 @@ class TestBatchedConstraints(BotorchTestCase):
                     self.assertAllClose(jac[i, j], grad.cpu().numpy())
 
     def test_make_batched_nonlinear_inequality_constraints_vmap_fallback(self):
-        def not_vectorizable(x):  # vmap can not handle ``.item()``
-            return 1.0 - x.sum() * (1 + 0 * x[0].item())
-
-        def one_element(x):  # shape ``1`` instead of a scalar
-            return 1.0 - x.sum(dim=-1, keepdim=True)
-
         X = np.random.RandomState(0).rand(3, 2)
-        for nlc in (not_vectorizable, one_element):
+        expected = 1.0 - X.sum(-1, keepdims=True)
+
+        def make_counting(nlc):
             calls = []
 
-            def counting(x, nlc=nlc):
+            def counting(x):
                 calls.append(x.shape)
                 return nlc(x)
 
             (con,) = make_batched_nonlinear_inequality_constraints(
                 [(counting, True)], q=1, d=2
             )
-            with self.assertLogs("botorch", level="DEBUG") as logs:
-                vals, _ = con["fun"](X)
-            self.assertTrue(any("point by point" in out for out in logs.output))
-            self.assertAllClose(vals, 1.0 - X.sum(-1, keepdims=True))
-            # the decision is remembered, vmap is not tried again
-            calls.clear()
-            con["fun"](X)
-            self.assertEqual(len(calls), 3)
+            return con, calls
 
-        # genuine errors in the callable are not hidden by the fallback
+        # A one-element tensor instead of a scalar still uses vmap (one call).
+        con, calls = make_counting(lambda x: 1.0 - x.sum(dim=-1, keepdim=True))
+        vals, _ = con["fun"](X)
+        self.assertAllClose(vals, expected)
+        self.assertEqual(len(calls), 1)
+
+        def not_vectorizable(x):  # vmap can not handle ``.item()``
+            return 1.0 - x.sum() * (1 + 0 * x[0].item())
+
+        def sum_of_x(x):
+            return 1.0 - x.sum()
+
+        for nlc, vmap_error in (
+            (not_vectorizable, None),
+            # vmap may raise other errors than RuntimeError
+            (sum_of_x, ValueError("unsupported")),
+        ):
+            with self.subTest(vmap_error=vmap_error):
+                con, calls = make_counting(nlc)
+                with (
+                    mock.patch("torch.vmap", side_effect=vmap_error)
+                    if vmap_error is not None
+                    else nullcontext(),
+                    self.assertLogs("botorch", level="DEBUG") as logs,
+                ):
+                    vals, _ = con["fun"](X)
+                self.assertTrue(any("point by point" in out for out in logs.output))
+                self.assertAllClose(vals, expected)
+                # the decision is remembered, vmap is not tried again
+                calls.clear()
+                con["fun"](X)
+                self.assertEqual(len(calls), 3)
+
+        # genuine errors in the callable are not hidden by the fallback, neither
+        # are more than one value per point
         def broken(x):
             raise RuntimeError("broken constraint")
 
+        for nlc in (broken, lambda x: x):
+            (con,) = make_batched_nonlinear_inequality_constraints(
+                [(nlc, True)], q=1, d=2
+            )
+            with self.assertRaises(RuntimeError):
+                con["fun"](X)
+
+        # out of memory errors are raised directly
         (con,) = make_batched_nonlinear_inequality_constraints(
-            [(broken, True)], q=1, d=2
+            [(sum_of_x, True)], q=1, d=2
         )
-        with self.assertRaisesRegex(RuntimeError, "broken constraint"):
+        with (
+            mock.patch("torch.vmap", side_effect=torch.OutOfMemoryError("oom")),
+            self.assertRaises(torch.OutOfMemoryError),
+        ):
             con["fun"](X)
 
     def test_make_batched_nonlinear_inequality_constraints_errors(self):

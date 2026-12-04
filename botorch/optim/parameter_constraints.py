@@ -831,20 +831,22 @@ def _evaluate_per_point(nlc: Callable, Z: Tensor, state: dict) -> Tensor:
             out = torch.vmap(nlc)(Z)
         except torch.OutOfMemoryError:
             raise
-        except RuntimeError as e:
-            # vmap raises RuntimeErrors for unsupported operations. Genuine errors
-            # in the callable are raised again by the loop below.
+        except Exception as e:
+            # vmap raises for unsupported operations. Genuine errors in the
+            # callable are raised again by the loop below.
             logger.debug(
                 f"Evaluating nonlinear constraint {nlc} point by point, as it is not "
                 f"compatible with torch.vmap: {e}"
             )
         else:
-            if out.shape == Z.shape[:1]:
-                return out
+            # one value per point, e.g. of shape ``N x 1`` for a callable that
+            # returns a one-element tensor instead of a scalar.
+            if out.numel() == Z.shape[0]:
+                return out.reshape(Z.shape[:1])
             logger.debug(
                 f"Evaluating nonlinear constraint {nlc} point by point, as it "
-                f"returned shape {tuple(out.shape)} instead of {tuple(Z.shape[:1])} "
-                "with torch.vmap."
+                f"returned shape {tuple(out.shape)} for {Z.shape[0]} points with "
+                "torch.vmap."
             )
         state["vmap_failed"] = True
     return torch.stack([torch.as_tensor(nlc(z)).reshape(()) for z in Z])
