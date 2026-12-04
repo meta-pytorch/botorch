@@ -409,6 +409,11 @@ def _optimize_acqf_batch(
             options={k: v for k, v in options.items() if k not in INIT_OPTION_KEYS},
             timeout_sec=opt_inputs.timeout_sec,
             fixed_features=opt_inputs.fixed_features,
+            inequality_constraints=opt_inputs.inequality_constraints,
+            equality_constraints=opt_inputs.equality_constraints,
+            nonlinear_inequality_constraints=(
+                opt_inputs.nonlinear_inequality_constraints
+            ),
         )
     )
     batch_limit: int = options.get(

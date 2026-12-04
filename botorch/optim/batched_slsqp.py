@@ -298,7 +298,8 @@ def fmin_slsqp_batched(
     bounds: tp.Sequence[tuple[float | None, float | None]] | None = None,
     constraints: tp.Sequence[BatchedConstraint] = (),
     maxiter: int = 100,
-    ftol: float = 1e-6,
+    ftol: float | None = None,
+    tol: float | None = None,
     disp: bool = False,
     callback: tp.Callable | None = None,
     pass_batch_indices: bool = False,
@@ -335,7 +336,10 @@ def fmin_slsqp_batched(
         Maximum number of iterations (per row).
     ftol : float, optional
         Precision target for the value of f in the stopping criterion, see
-        ``scipy.optimize.minimize(..., method="SLSQP")``.
+        ``scipy.optimize.minimize(..., method="SLSQP")``. Default is 1e-6.
+    tol : float, optional
+        An alias for ``ftol``, used if ``ftol`` is not given (as the ``tol``
+        argument of ``scipy.optimize.minimize`` for SLSQP).
     disp : bool, optional
         If True, print a convergence message for each row.
     callback : callable, optional
@@ -356,6 +360,8 @@ def fmin_slsqp_batched(
     """
     # build options
     callback = _wrap_callback(callback)
+    if ftol is None:
+        ftol = tol if tol is not None else 1e-6
     opts = {
         "maxiter": maxiter,
         "ftol": ftol,

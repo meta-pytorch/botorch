@@ -210,6 +210,36 @@ class TestBatchedSLSQP(BotorchTestCase):
         self.assertTrue(np.allclose(xs, 0.0, atol=1e-7))
         self.assertTrue(np.allclose(fs, 0.0, atol=1e-14))
 
+    def test_tol(self):
+        """Test that ``tol`` is an alias for ``ftol``, which takes precedence."""
+        func = self.quadratic_toy_func
+        x0 = np.array([[1.0, 3.0], [2.0, -1.0]])
+        constraints = [{"type": "ineq", "fun": self.sum_constraint}]
+        _, _, results_ftol = fmin_slsqp_batched(
+            func, x0, constraints=constraints, ftol=1e-12
+        )
+        _, _, results_tol = fmin_slsqp_batched(
+            func, x0, constraints=constraints, tol=1e-12
+        )
+        _, _, results_both = fmin_slsqp_batched(
+            func, x0, constraints=constraints, ftol=1e-12, tol=1.0
+        )
+        _, _, results_default = fmin_slsqp_batched(func, x0, constraints=constraints)
+        _, _, results_loose = fmin_slsqp_batched(
+            func, x0, constraints=constraints, ftol=1e-6
+        )
+        for res_ftol, res_tol, res_both, res_default, res_loose in zip(
+            results_ftol, results_tol, results_both, results_default, results_loose
+        ):
+            self.assertTrue(np.array_equal(res_ftol["x"], res_tol["x"]))
+            self.assertTrue(np.array_equal(res_ftol["x"], res_both["x"]))
+            self.assertTrue(np.array_equal(res_default["x"], res_loose["x"]))
+        # ``tol`` is not ignored: a very loose tolerance stops the first row early
+        _, _, results_tol_loose = fmin_slsqp_batched(
+            func, x0, constraints=constraints, tol=1.0
+        )
+        self.assertLess(results_tol_loose[0]["nit"], results_tol[0]["nit"])
+
     def test_disp(self):
         """Test that ``disp`` prints a convergence message per row, only if True."""
         func = self.quadratic_toy_func

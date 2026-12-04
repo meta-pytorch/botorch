@@ -210,6 +210,9 @@ def gen_candidates_scipy(
         minimize_options=minimize_options,
         timeout_sec=timeout_sec,
         fixed_features=fixed_features,
+        inequality_constraints=inequality_constraints,
+        equality_constraints=equality_constraints,
+        nonlinear_inequality_constraints=nonlinear_inequality_constraints,
     )
 
     f_np_wrapper = _get_f_np_wrapper(
@@ -587,7 +590,7 @@ FAST_PATH_OPTIONS: dict[str, set[str]] = {
         "tol",
         "maxls",
     },
-    "SLSQP": {"maxiter", "disp", "ftol"},
+    "SLSQP": {"maxiter", "disp", "ftol", "tol"},
 }
 
 
@@ -597,6 +600,9 @@ def get_reasons_against_fast_path(
     minimize_options: dict[str, Any],
     timeout_sec: float | None,
     fixed_features: Mapping[int, float | Tensor] | None = None,
+    inequality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
+    equality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
+    nonlinear_inequality_constraints: list[tuple[Callable, bool]] | None = None,
 ) -> list[str]:
     # this if-statement is a homage to pytorch's nn.MultiheadAttentionby by @swolchok
     why_not_fast_path = []
@@ -612,15 +618,31 @@ def get_reasons_against_fast_path(
         why_not_fast_path.append(f"options={extra_keys} are not accepted")
     if timeout_sec is not None:
         why_not_fast_path.append(f"timeout_sec={timeout_sec}, it needs to be None")
-    if (
-        method == "SLSQP"
-        and fixed_features
-        and any(torch.is_tensor(ff) and ff.ndim > 0 for ff in fixed_features.values())
-    ):
-        # The constraints would differ between the items of the batch.
-        why_not_fast_path.append(
-            "fixed_features are batch shaped, this is not supported for SLSQP"
-        )
+    batch_shaped_fixed_features = {
+        k
+        for k, ff in (fixed_features or {}).items()
+        if torch.is_tensor(ff) and ff.ndim > 0
+    }
+    if method == "SLSQP" and batch_shaped_fixed_features:
+        # Fixed features that differ between the items of the batch are only
+        # supported if they do not enter the constraints, as all items share the
+        # same constraints (on the unfixed features).
+        if nonlinear_inequality_constraints:
+            why_not_fast_path.append(
+                "fixed_features are batch shaped and nonlinear constraints are "
+                "given, this is not supported for SLSQP"
+            )
+        constrained_features = {
+            i
+            for indices, _, _ in (inequality_constraints or [])
+            + (equality_constraints or [])
+            for i in (indices if indices.ndim == 1 else indices[:, -1]).tolist()
+        }
+        if shared := batch_shaped_fixed_features & constrained_features:
+            why_not_fast_path.append(
+                f"fixed_features are batch shaped for features {sorted(shared)}, "
+                "which appear in linear constraints, this is not supported for SLSQP"
+            )
     if not check_scipy_version_at_least(
         minor=SCIPY_MIN_VERSION
     ) or check_scipy_version_at_least(minor=SCIPY_UNTESTED_VERSION):  # pragma: no cover
@@ -656,6 +678,9 @@ def can_use_batched_slsqp(
     options: dict[str, Any],
     timeout_sec: float | None = None,
     fixed_features: Mapping[int, float | Tensor] | None = None,
+    inequality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
+    equality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
+    nonlinear_inequality_constraints: list[tuple[Callable, bool]] | None = None,
 ) -> bool:
     r"""Whether ``gen_candidates_scipy`` optimizes constrained problems with
     the batched SLSQP implementation, given these arguments.
@@ -665,6 +690,12 @@ def can_use_batched_slsqp(
             ``"maxiter"`` possibly missing).
         timeout_sec: The ``timeout_sec`` passed to ``gen_candidates_scipy``.
         fixed_features: The ``fixed_features`` passed to ``gen_candidates_scipy``.
+        inequality_constraints: The linear inequality constraints passed to
+            ``gen_candidates_scipy``.
+        equality_constraints: The linear equality constraints passed to
+            ``gen_candidates_scipy``.
+        nonlinear_inequality_constraints: The nonlinear inequality constraints
+            passed to ``gen_candidates_scipy``.
     """
     options = {**options, "maxiter": options.get("maxiter", 2000)}
     method = options.get("method", "SLSQP")
@@ -674,6 +705,9 @@ def can_use_batched_slsqp(
         minimize_options=_get_minimize_options(options),
         timeout_sec=timeout_sec,
         fixed_features=fixed_features,
+        inequality_constraints=inequality_constraints,
+        equality_constraints=equality_constraints,
+        nonlinear_inequality_constraints=nonlinear_inequality_constraints,
     )
 
 
