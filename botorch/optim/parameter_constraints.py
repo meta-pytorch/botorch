@@ -21,7 +21,6 @@ from botorch.exceptions.errors import (
     OptimizationGradientError,
     UnsupportedError,
 )
-from botorch.logging import logger
 from botorch.optim.utils import columnwise_clamp, fix_features as apply_fix_features
 from scipy import sparse
 from scipy.optimize import Bounds, LinearConstraint, minimize
@@ -810,48 +809,6 @@ def make_batched_linear_constraints(
     return result
 
 
-def _evaluate_per_point(nlc: Callable, Z: Tensor, state: dict) -> Tensor:
-    r"""Evaluate a constraint callable that takes one point on a batch of points.
-
-    Tries ``torch.vmap`` first, as it is by far the fastest. If the callable is
-    not compatible with it (e.g., it uses ``.item()`` or data-dependent control
-    flow), falls back to a loop over the points (logged at debug level) and
-    remembers that in ``state``.
-
-    Args:
-        nlc: Callable taking a tensor of shape ``z_shape`` and returning a scalar.
-        Z: A tensor of shape ``N x z_shape``.
-        state: A dict used to remember if ``vmap`` is not usable.
-
-    Returns:
-        A tensor of shape ``N``.
-    """
-    if not state.get("vmap_failed", False):
-        try:
-            out = torch.vmap(nlc)(Z)
-        except torch.OutOfMemoryError:
-            raise
-        except Exception as e:
-            # vmap raises for unsupported operations. Genuine errors in the
-            # callable are raised again by the loop below.
-            logger.debug(
-                f"Evaluating nonlinear constraint {nlc} point by point, as it is not "
-                f"compatible with torch.vmap: {e}"
-            )
-        else:
-            # one value per point, e.g. of shape ``N x 1`` for a callable that
-            # returns a one-element tensor instead of a scalar.
-            if out.numel() == Z.shape[0]:
-                return out.reshape(Z.shape[:1])
-            logger.debug(
-                f"Evaluating nonlinear constraint {nlc} point by point, as it "
-                f"returned shape {tuple(out.shape)} for {Z.shape[0]} points with "
-                "torch.vmap."
-            )
-        state["vmap_failed"] = True
-    return torch.stack([torch.as_tensor(nlc(z)).reshape(()) for z in Z])
-
-
 def make_batched_nonlinear_inequality_constraints(
     nonlinear_inequality_constraints: list[tuple[Callable, bool]],
     q: int,
@@ -861,11 +818,11 @@ def make_batched_nonlinear_inequality_constraints(
 ) -> list[dict]:
     r"""Generate batched nonlinear inequality constraints for ``fmin_slsqp_batched``.
 
-    In contrast to ``make_scipy_nonlinear_inequality_constraints``, the constraints
-    are evaluated for all (live) restarts at once. The callables keep the
-    interface described there, i.e., they act on a single point (``d``) for an
-    intra-point and on a single restart (``q x d``) for an inter-point constraint,
-    they do not need to support batches.
+    In contrast to ``make_scipy_nonlinear_inequality_constraints``, the values and
+    Jacobians are computed for all (live) restarts in one call, with a single
+    backward pass. The callables keep the interface described there, i.e., they
+    act on a single point (``d``) for an intra-point and on a single restart
+    (``q x d``) for an inter-point constraint, they do not need to support batches.
 
     Args:
         nonlinear_inequality_constraints: A list of tuples ``(callable,
@@ -893,10 +850,9 @@ def make_batched_nonlinear_inequality_constraints(
                 f"got length {len(constraint)}."
             )
         nlc, is_intrapoint = constraint
-        state: dict = {}
 
         def fun(
-            x: np.ndarray, nlc=nlc, is_intrapoint=is_intrapoint, state=state
+            x: np.ndarray, nlc=nlc, is_intrapoint=is_intrapoint
         ) -> tuple[np.ndarray, np.ndarray]:
             k = len(x)
             X = (
@@ -908,10 +864,11 @@ def make_batched_nonlinear_inequality_constraints(
             # each constraint value only depends on its own point (restart),
             # thus the gradient of the sum is the stack of the gradients.
             if is_intrapoint:
-                vals = _evaluate_per_point(nlc, X.reshape(k * q, d), state)
-                vals = vals.reshape(k, q)
+                vals = [nlc(x_) for X_ in X for x_ in X_]
             else:
-                vals = _evaluate_per_point(nlc, X, state).reshape(k, 1)
+                vals = [nlc(X_) for X_ in X]
+            vals = torch.stack([torch.as_tensor(v).reshape(()) for v in vals])
+            vals = vals.reshape(k, q if is_intrapoint else 1)
             grad = _arrayify(torch.autograd.grad(vals.sum(), X)[0]).reshape(k, q, d)
             if np.isnan(grad).any():
                 raise OptimizationGradientError(
