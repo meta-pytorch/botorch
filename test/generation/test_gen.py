@@ -19,7 +19,7 @@ from botorch.exceptions.errors import OptimizationGradientError, UnsupportedErro
 from botorch.exceptions.warnings import OptimizationWarning
 from botorch.fit import fit_gpytorch_mll
 from botorch.generation.gen import (
-    can_use_batched_slsqp,
+    _get_method_and_reasons_against_fast_path,
     gen_candidates_scipy,
     gen_candidates_torch,
     get_best_candidates,
@@ -733,14 +733,25 @@ class TestBatchedSLSQP(BotorchTestCase):
                         inequality_constraints=ineq, use_parallel_mode=True, **kwargs
                     )
 
-    def test_can_use_batched_slsqp(self):
+    def test_get_method_and_reasons_against_fast_path(self):
         ineq = [(torch.tensor([1, 2]), torch.ones(2), 1.0)]
         inter_point_eq = [(torch.tensor([[0, 1], [1, 2]]), torch.ones(2), 1.0)]
         nonlin = [(lambda x: x.sum(), True)]
 
         def can_use(options=None, **kwargs):
-            kwargs.setdefault("inequality_constraints", ineq)
-            return can_use_batched_slsqp(options=options or {}, **kwargs)
+            """Whether ``gen_candidates_scipy`` would use batched SLSQP."""
+            kwargs = {
+                "timeout_sec": None,
+                "fixed_features": None,
+                "inequality_constraints": ineq,
+                "equality_constraints": None,
+                "nonlinear_inequality_constraints": None,
+                **kwargs,
+            }
+            method, why_not_fast_path = _get_method_and_reasons_against_fast_path(
+                options=options or {}, **kwargs
+            )
+            return method == "SLSQP" and not why_not_fast_path
 
         self.assertTrue(can_use())
         self.assertTrue(can_use(options={"maxiter": 5, "ftol": 1e-3}))

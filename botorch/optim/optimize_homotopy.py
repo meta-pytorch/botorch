@@ -131,10 +131,10 @@ def optimize_acqf_homotopy(
             solver. You need to pass in ``batch_initial_conditions`` in this case.
             All restarts are optimized at once with the batched SLSQP
             implementation of ``gen_candidates_scipy`` if possible (see
-            ``botorch.generation.gen.can_use_batched_slsqp``). Otherwise, e.g. with
-            a ``timeout_sec`` or batch-shaped ``fixed_features``, non-linear
-            inequality constraints require that ``batch_limit`` is set to 1, which
-            will be done automatically if not specified in ``options``.
+            ``botorch.generation.gen.get_reasons_against_fast_path``). Otherwise,
+            e.g. with a ``timeout_sec`` or batch-shaped ``fixed_features``,
+            ``batch_limit`` has to be 1, which will be done automatically if not
+            specified in ``options``.
         fixed_features: A map ``{feature_index: value}`` for features that should
             be fixed to a particular value during generation. Used with
             ``optimize_acqf`` or ``optimize_acqf_mixed_alternating``.

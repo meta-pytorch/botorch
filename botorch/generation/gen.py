@@ -692,6 +692,23 @@ def _get_method_and_reasons_against_fast_path(
 ) -> tuple[str | Callable, list[str]]:
     r"""The method used by ``gen_candidates_scipy`` and the reasons against using
     its batched implementation (the "fast path"), given its arguments.
+
+    This is also used by ``optimize_acqf`` to decide whether all restarts can be
+    passed to ``gen_candidates_scipy`` at once.
+
+    Args:
+        options: The ``options`` passed to ``gen_candidates_scipy``.
+        timeout_sec: The ``timeout_sec`` passed to ``gen_candidates_scipy``.
+        fixed_features: The ``fixed_features`` passed to ``gen_candidates_scipy``.
+        inequality_constraints: The linear inequality constraints passed to
+            ``gen_candidates_scipy``.
+        equality_constraints: The linear equality constraints passed to
+            ``gen_candidates_scipy``.
+        nonlinear_inequality_constraints: The nonlinear inequality constraints
+            passed to ``gen_candidates_scipy``.
+
+    Returns:
+        The method and the (possibly empty) list of reasons against the fast path.
     """
     is_constrained = (
         nonlinear_inequality_constraints
@@ -709,39 +726,6 @@ def _get_method_and_reasons_against_fast_path(
         equality_constraints=equality_constraints,
         nonlinear_inequality_constraints=nonlinear_inequality_constraints,
     )
-
-
-def can_use_batched_slsqp(
-    options: dict[str, Any],
-    timeout_sec: float | None = None,
-    fixed_features: Mapping[int, float | Tensor] | None = None,
-    inequality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
-    equality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
-    nonlinear_inequality_constraints: list[tuple[Callable, bool]] | None = None,
-) -> bool:
-    r"""Whether ``gen_candidates_scipy`` optimizes the restarts with the batched
-    SLSQP implementation, given these arguments.
-
-    Args:
-        options: The ``options`` passed to ``gen_candidates_scipy``.
-        timeout_sec: The ``timeout_sec`` passed to ``gen_candidates_scipy``.
-        fixed_features: The ``fixed_features`` passed to ``gen_candidates_scipy``.
-        inequality_constraints: The linear inequality constraints passed to
-            ``gen_candidates_scipy``.
-        equality_constraints: The linear equality constraints passed to
-            ``gen_candidates_scipy``.
-        nonlinear_inequality_constraints: The nonlinear inequality constraints
-            passed to ``gen_candidates_scipy``.
-    """
-    method, why_not_fast_path = _get_method_and_reasons_against_fast_path(
-        options=options,
-        timeout_sec=timeout_sec,
-        fixed_features=fixed_features,
-        inequality_constraints=inequality_constraints,
-        equality_constraints=equality_constraints,
-        nonlinear_inequality_constraints=nonlinear_inequality_constraints,
-    )
-    return method == "SLSQP" and not why_not_fast_path
 
 
 def gen_candidates_torch(
