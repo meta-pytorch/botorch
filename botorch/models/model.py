@@ -650,9 +650,6 @@ class ModelList(Model):
             if evaluation_mask is not None:
                 mask_i = evaluation_mask[:, i]
                 X_i = X[..., mask_i, :]
-                # TODO (T158701749): implement a QMC DecoupledSampler that draws all
-                # samples from a single Sobol sequence or consider requiring that the
-                # sampling is IID to ensure good coverage.
                 sampler_i = sampler.samplers[i]
                 if observation_noise is not None:
                     observation_noise_i = observation_noise[..., mask_i, i : i + 1]
