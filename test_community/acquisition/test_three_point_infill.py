@@ -324,3 +324,129 @@ class TestOptimizeAcqfThreePointInfill(BotorchTestCase):
                             self.assertGreater(
                                 (unit[i] - unit[j]).abs().max().item(), tolerance
                             )
+
+    def test_inequality_constraint_excludes_all_unconstrained_optima(self):
+        model = self._make_model(torch.double)
+        bounds = self._bounds(torch.double)
+        unconstrained = self._optimize(model, bounds)
+        self.assertTrue((unconstrained.criterion_candidates[:, 0] > 0.6).all())
+
+        constrained = self._optimize(
+            model,
+            bounds,
+            inequality_constraints=[
+                (
+                    torch.tensor([0], device=self.device),
+                    torch.tensor([-1.0], device=self.device, dtype=torch.double),
+                    -0.6,
+                )
+            ],
+        )
+        self.assertTrue((constrained.criterion_candidates[:, 0] <= 0.6 + 1e-6).all())
+
+    def test_equality_constraint_fixes_second_coordinate(self):
+        model = self._make_model(torch.double)
+        bounds = self._bounds(torch.double)
+        result = self._optimize(
+            model,
+            bounds,
+            equality_constraints=[
+                (
+                    torch.tensor([1], device=self.device),
+                    torch.tensor([1.0], device=self.device, dtype=torch.double),
+                    0.3,
+                )
+            ],
+        )
+        self.assertAllClose(
+            result.criterion_candidates[:, 1],
+            torch.tensor([0.3, 0.3, 0.3], device=self.device, dtype=torch.double),
+            atol=1e-6,
+            rtol=0,
+        )
+
+    def test_fixed_feature_pins_first_coordinate(self):
+        model = self._make_model(torch.double)
+        bounds = self._bounds(torch.double)
+        result = self._optimize(model, bounds, fixed_features={0: 0.4})
+        self.assertAllClose(
+            result.criterion_candidates[:, 0],
+            torch.tensor([0.4, 0.4, 0.4], device=self.device, dtype=torch.double),
+            atol=1e-6,
+            rtol=0,
+        )
+
+    def test_optimizer_options_are_accepted_and_forwarded(self):
+        model = self._make_model(torch.double)
+        bounds = self._bounds(torch.double)
+        starting_points = bounds.new_tensor([[[0.25, 0.25]], [[0.75, 0.75]]])
+        for restarts, samples in ((2, 32), (1, 1)):
+            with self.subTest(num_restarts=restarts, raw_samples=samples):
+
+                def initial_conditions(num_restarts, raw_samples, **kwargs):
+                    self.assertEqual(num_restarts, restarts)
+                    self.assertEqual(raw_samples, samples)
+                    return starting_points[:num_restarts]
+
+                result = self._optimize(
+                    model,
+                    bounds,
+                    num_restarts=restarts,
+                    raw_samples=samples,
+                    ic_generator=initial_conditions,
+                    options={"maxiter": 0, "method": "SLSQP"},
+                )
+                self.assertIsInstance(result, ThreePointInfillResult)
+                self.assertEqual(result.criterion_candidates.shape, torch.Size([3, 2]))
+                self.assertEqual(result.criterion_values.shape, torch.Size([3]))
+                self.assertEqual(
+                    sorted(b for row in result.criteria for b in row),
+                    sorted(self.B_VALUES),
+                )
+                candidates = result.criterion_candidates
+                self.assertTrue(
+                    ((bounds[0] <= candidates) & (candidates <= bounds[1])).all()
+                )
+                matches = candidates[:, None, :] == starting_points[:restarts, 0, :]
+                self.assertTrue(matches.all(dim=-1).any(dim=-1).all())
+
+    def test_explicit_best_only_and_acq_values_true_are_accepted(self):
+        model = self._make_model(torch.double)
+        bounds = self._bounds(torch.double)
+        result = self._optimize(
+            model,
+            bounds,
+            return_best_only=True,
+            return_acq_values=True,
+        )
+        self.assertIsInstance(result, ThreePointInfillResult)
+        self.assertEqual(result.criterion_candidates.shape, torch.Size([3, 2]))
+        self.assertEqual(result.criterion_values.shape, torch.Size([3]))
+        candidates = result.criterion_candidates
+        self.assertTrue(((bounds[0] <= candidates) & (candidates <= bounds[1])).all())
+
+    @staticmethod
+    def _fail_if_optimized(*args, **kwargs):
+        raise AssertionError("optimization started before the guard")
+
+    def test_return_best_only_false_raises(self):
+        model = self._make_model(torch.double)
+        bounds = self._bounds(torch.double)
+        with self.assertRaises(ValueError):
+            self._optimize(
+                model,
+                bounds,
+                return_best_only=False,
+                ic_generator=self._fail_if_optimized,
+            )
+
+    def test_return_acq_values_false_raises(self):
+        model = self._make_model(torch.double)
+        bounds = self._bounds(torch.double)
+        with self.assertRaises(ValueError):
+            self._optimize(
+                model,
+                bounds,
+                return_acq_values=False,
+                ic_generator=self._fail_if_optimized,
+            )
