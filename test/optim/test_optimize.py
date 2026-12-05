@@ -2053,6 +2053,7 @@ class TestTensorValuedFixedFeaturesProjection(BotorchTestCase):
         "botorch.optim.optimize.project_to_feasible_space_via_slsqp",
         wraps=project_to_feasible_space_via_slsqp,
     )
+    @_DISABLE_BATCHED_SLSQP
     @mock.patch("botorch.generation.gen.minimize_with_timeout")
     def test_projection_with_tensor_valued_fixed_features(
         self,
@@ -2132,19 +2133,13 @@ class TestTensorValuedFixedFeaturesProjection(BotorchTestCase):
         self.assertEqual(candidates.shape, (num_restarts, q, d))
 
         # Verify projection was called with correctly subsetted fixed features.
-        if mock_project.called:
-            call_kwargs = mock_project.call_args
-            ff = call_kwargs.kwargs.get(
-                "fixed_features", call_kwargs[1].get("fixed_features")
-            )
-            if ff is not None:
-                X_arg = (
-                    call_kwargs.args[0] if call_kwargs.args else call_kwargs.kwargs["X"]
-                )
-                n_infeasible = X_arg.shape[0]
-                for v in ff.values():
-                    if torch.is_tensor(v) and v.ndim > 0:
-                        self.assertEqual(v.shape[0], n_infeasible)
+        mock_project.assert_called_once()
+        call_kwargs = mock_project.call_args
+        ff = call_kwargs.kwargs["fixed_features"]
+        X_arg = call_kwargs.args[0] if call_kwargs.args else call_kwargs.kwargs["X"]
+        self.assertEqual(X_arg.shape[0], 2)
+        self.assertEqual(ff[2].shape[0], 2)
+        self.assertAllClose(ff[2], tensor_fixed_features[2][[0, 2]])
 
 
 class TestAllOptimizers(BotorchTestCase):

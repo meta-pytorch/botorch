@@ -140,3 +140,27 @@ class TestGenerationUtils(BotorchTestCase):
                 nonlinear_inequality_constraints,
                 _no_ff.nonlinear_inequality_constraints,
             )
+
+    def test_remove_fixed_features_from_optimization_no_fixed_features(self):
+        acqf = MockAcquisitionFunction()
+        ics = torch.randn(2, 1, 3, device=self.device)
+        ineq = [(torch.arange(3, device=self.device), torch.ones(3), 1.0)]
+        nlc = [(lambda x: x.sum(-1), True)]
+        for fixed_features in (None, {}):
+            with self.subTest(fixed_features=fixed_features):
+                no_ff = _remove_fixed_features_from_optimization(
+                    fixed_features=fixed_features,
+                    acquisition_function=acqf,
+                    initial_conditions=ics,
+                    d=3,
+                    lower_bounds=0.0,
+                    upper_bounds=1.0,
+                    inequality_constraints=ineq,
+                    equality_constraints=None,
+                    nonlinear_inequality_constraints=nlc,
+                )
+                self.assertIs(no_ff.acquisition_function, acqf)
+                self.assertIs(no_ff.initial_conditions, ics)
+                self.assertIs(no_ff.inequality_constraints, ineq)
+                self.assertIsNone(no_ff.equality_constraints)
+                self.assertIs(no_ff.nonlinear_inequality_constraints, nlc)
