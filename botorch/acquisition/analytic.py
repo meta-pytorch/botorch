@@ -966,14 +966,21 @@ class UpperConfidenceBound(AnalyticAcquisitionFunction):
         Args:
             model: A fitted single-outcome GP model (must be in batch mode if
                 candidate sets X will be)
-            beta: Either a scalar or a one-dim tensor with ``b`` elements (batch mode)
-                representing the trade-off parameter between mean and covariance
+            beta: A non-negative scalar or a one-dim tensor of ``b`` non-negative
+                elements (batch mode), controlling the trade-off between the
+                posterior mean and standard deviation.
             posterior_transform: A PosteriorTransform. If using a multi-output model,
                 a PosteriorTransform that transforms the multi-output posterior into a
                 single-output posterior is required.
             maximize: If True, consider the problem a maximization problem.
         """
         super().__init__(model=model, posterior_transform=posterior_transform)
+        is_non_negative = (beta >= 0).all() if isinstance(beta, Tensor) else beta >= 0
+        if not is_non_negative:
+            raise ValueError(
+                "`beta` must be non-negative. For a Monte Carlo lower confidence "
+                "bound, use `qLowerConfidenceBound` with a non-negative `beta`."
+            )
         self.register_buffer("beta", torch.as_tensor(beta))
         self.maximize = maximize
 

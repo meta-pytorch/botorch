@@ -41,6 +41,24 @@ class NegativeAcquisitionFunction(AcquisitionFunction):
 
 
 class TestProximalAcquisitionFunction(BotorchTestCase):
+    def test_invalid_beta(self) -> None:
+        train_X = torch.tensor([[0.0], [1.0]], device=self.device, dtype=torch.double)
+        base_acqf = NegativeAcquisitionFunction(
+            model=SingleTaskGP(train_X=train_X, train_Y=train_X)
+        )
+        for beta in (-1.0, 0.0, float("nan")):
+            with (
+                self.subTest(beta=beta),
+                self.assertRaisesRegex(
+                    ValueError, "`beta` must be positive when provided"
+                ),
+            ):
+                ProximalAcquisitionFunction(
+                    acq_function=base_acqf,
+                    proximal_weights=train_X.new_ones(1),
+                    beta=beta,
+                )
+
     def test_proximal(self):
         for dtype in (torch.float, torch.double):
             # test single point evaluation with and without input transform

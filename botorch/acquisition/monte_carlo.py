@@ -860,7 +860,8 @@ class qUpperConfidenceBound(SampleReducingMCAcquisitionFunction):
     of [Wilson2017reparam].)
 
     ``qUCB = E(max(mu + |Y_tilde - mu|))``, where ``Y_tilde ~ N(mu, beta pi/2 Sigma)``
-    and ``f(X)`` has distribution ``N(mu, Sigma)``.
+    and ``f(X)`` has distribution ``N(mu, Sigma)``. To penalize uncertainty instead
+    of rewarding it, use :class:`qLowerConfidenceBound` with a non-negative ``beta``.
 
     Constraints should be provided as a ``ConstrainedMCObjective``.
     Passing ``constraints`` as an argument is not supported. This is because
@@ -893,7 +894,8 @@ class qUpperConfidenceBound(SampleReducingMCAcquisitionFunction):
 
         Args:
             model: A fitted model.
-            beta: Controls tradeoff between mean and standard deviation in UCB.
+            beta: Non-negative trade-off parameter between mean and standard
+                deviation.
             sampler: The sampler used to draw base samples. See
                 ``MCAcquisitionFunction`` more details.
             objective: The MCAcquisitionObjective under which the samples are
@@ -904,6 +906,8 @@ class qUpperConfidenceBound(SampleReducingMCAcquisitionFunction):
                 evaluation but have not yet been evaluated. Concatenated into X
                 upon forward call. Copied and set to have no gradient.
         """
+        if not (beta >= 0):
+            raise ValueError("`beta` must be non-negative.")
         super().__init__(
             model=model,
             sampler=sampler,
