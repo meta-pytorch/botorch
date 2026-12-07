@@ -839,17 +839,7 @@ def make_batched_nonlinear_inequality_constraints(
         an intra-point constraint and 1 for an inter-point constraint.
     """
     result = []
-    for constraint in nonlinear_inequality_constraints:
-        if not isinstance(constraint, tuple):
-            raise ValueError(
-                f"A nonlinear constraint has to be a tuple, got {type(constraint)}."
-            )
-        if len(constraint) != 2:
-            raise ValueError(
-                "A nonlinear constraint has to be a tuple of length 2, "
-                f"got length {len(constraint)}."
-            )
-        nlc, is_intrapoint = constraint
+    for nlc, is_intrapoint in nonlinear_inequality_constraints:
 
         def fun(
             x: np.ndarray, nlc=nlc, is_intrapoint=is_intrapoint

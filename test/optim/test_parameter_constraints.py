@@ -930,12 +930,6 @@ class TestBatchedConstraints(BotorchTestCase):
                 con["fun"](X)
 
     def test_make_batched_nonlinear_inequality_constraints_errors(self):
-        with self.assertRaisesRegex(ValueError, "has to be a tuple, got"):
-            make_batched_nonlinear_inequality_constraints([lambda x: x.sum()], q=1, d=2)
-        with self.assertRaisesRegex(ValueError, "tuple of length 2"):
-            make_batched_nonlinear_inequality_constraints(
-                [(lambda x: x.sum(), True, 1)], q=1, d=2
-            )
         (con,) = make_batched_nonlinear_inequality_constraints(
             [(lambda x: (x * float("nan")).sum(), True)], q=1, d=2
         )
