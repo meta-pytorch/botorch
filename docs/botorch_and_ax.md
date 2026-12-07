@@ -15,13 +15,13 @@ it easy to drive the car.
 ![BoTorch and Ax](assets/botorch_and_ax.svg)
 
 Ax provides a
-[`BotorchGenerator`](https://https://ax.readthedocs.io/en/latest/models.html#ax.generators.torch.botorch.BotorchModel)
+[`BoTorchGenerator`](https://ax.dev/docs/tutorials/modular_botorch/#the-modular-botorch-generator)
 that is a sensible default for modeling and optimization which can be customized
 by specifying and passing in bespoke model constructors, acquisition functions,
 and optimization strategies. This model bridge utilizes a number of built-in
 transformations, such as normalizing input spaces and outputs to ensure
 reasonable fitting of GPs. See the
-[Ax Docs](https://ax.dev/docs/models.html#transforms) for more information.
+[Ax Docs](https://ax.dev/docs/tutorials/modular_botorch/#generationstrategy-and-the-components-of-axs-modeling-layer) for more information.
 
 ## When to use BoTorch through Ax
 
