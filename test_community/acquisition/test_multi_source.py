@@ -37,6 +37,13 @@ class TestAugmentedUpperConfidenceBound(BotorchTestCase):
 
         return model
 
+    def test_invalid_beta(self) -> None:
+        model = self._get_mock_agp(torch.Size([]), torch.double)
+        with self.assertRaisesRegex(ValueError, "`beta` must be non-negative"):
+            AugmentedUpperConfidenceBound(
+                model=model, beta=-1.0, best_f=5.0, cost={0: 0.5, 1: 1.0}
+            )
+
     def test_upper_confidence_bound(self):
         for dtype in (torch.float, torch.double):
             mm = self._get_mock_agp(torch.Size([]), dtype)

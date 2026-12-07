@@ -66,9 +66,12 @@ class ProximalAcquisitionFunction(AcquisitionFunction):
                 the transformed input space given by
                 ``acq_function.model.input_transform`` (if available), otherwise
                 proximal weights are applied in real input space.
-            beta: If not None, apply a softplus transform to the base acquisition
-                function, allows negative base acquisition function values.
+            beta: If not None, a positive Softplus parameter. The transform allows
+                negative values from the base acquisition function.
         """
+        beta_tensor = None if beta is None else torch.tensor(beta)
+        if beta_tensor is not None and not (beta_tensor > 0):
+            raise ValueError("`beta` must be positive when provided.")
         Module.__init__(self)
 
         self.acq_func = acq_function
@@ -86,7 +89,7 @@ class ProximalAcquisitionFunction(AcquisitionFunction):
             "transformed_weighting", torch.tensor(transformed_weighting)
         )
 
-        self.register_buffer("beta", None if beta is None else torch.tensor(beta))
+        self.register_buffer("beta", beta_tensor)
 
         _validate_model(model, proximal_weights)
 
