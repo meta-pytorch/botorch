@@ -22,11 +22,13 @@ import torch
 from botorch.acquisition import AcquisitionFunction
 from botorch.exceptions.errors import OptimizationGradientError, UnsupportedError
 from botorch.exceptions.warnings import OptimizationWarning
-from botorch.generation.utils import _remove_fixed_features_from_optimization
+from botorch.generation.utils import _remove_fixed_features_from_constraints
 from botorch.logging import logger
 from botorch.optim.parameter_constraints import (
     _arrayify,
     evaluate_feasibility,
+    make_batched_linear_constraints,
+    make_batched_nonlinear_inequality_constraints,
     make_scipy_bounds,
     make_scipy_linear_constraints,
     make_scipy_nonlinear_inequality_constraints,
@@ -56,6 +58,7 @@ if check_scipy_version_at_least(
         fmin_l_bfgs_b_batched,
         translate_bounds_for_lbfgsb,
     )
+    from botorch.optim.batched_slsqp import fmin_slsqp_batched
 
 TGenCandidates = Callable[[Tensor, AcquisitionFunction, Any], tuple[Tensor, Tensor]]
 
@@ -121,8 +124,9 @@ def gen_candidates_scipy(
         timeout_sec: Timeout (in seconds) for ``scipy.optimize.minimize`` routine -
             if provided, optimization will stop after this many seconds and return
             the best solution found so far.
-        use_parallel_mode: If None uses the parallel implementation of l-bfgs-b,
-            if possible.
+        use_parallel_mode: If None uses the parallel implementation of l-bfgs-b
+            (for unconstrained problems) or SLSQP (for constrained problems,
+            including nonlinear constraints), if possible.
             If True, forces the use of the parallel implementation and fails if not
             possible.
             If using parallel mode, each item in the batch dimension is treated as a
@@ -191,30 +195,20 @@ def gen_candidates_scipy(
     def f(x):
         return -acquisition_function(x)
 
-    is_constrained = (
+    is_constrained = bool(
         nonlinear_inequality_constraints
         or equality_constraints
         or inequality_constraints
     )
-    method = options.get("method", "SLSQP" if is_constrained else "L-BFGS-B")
     with_grad = options.get("with_grad", True)
-    minimize_options = {
-        k: v
-        for k, v in options.items()
-        if k
-        not in [
-            "method",
-            "callback",
-            "with_grad",
-            "max_optimization_problem_aggregation_size",
-        ]
-    }
-
-    why_not_fast_path = get_reasons_against_fast_path(
-        method=method,
-        with_grad=with_grad,
-        minimize_options=minimize_options,
+    minimize_options = _get_minimize_options(options)
+    method, why_not_fast_path = _get_method_and_reasons_against_fast_path(
+        options=options,
         timeout_sec=timeout_sec,
+        fixed_features=fixed_features,
+        inequality_constraints=inequality_constraints,
+        equality_constraints=equality_constraints,
+        nonlinear_inequality_constraints=nonlinear_inequality_constraints,
     )
 
     f_np_wrapper = _get_f_np_wrapper(
@@ -225,12 +219,34 @@ def gen_candidates_scipy(
     )
 
     if not why_not_fast_path and use_parallel_mode is not False:
-        if is_constrained:
+        if method == "L-BFGS-B" and is_constrained:
             raise RuntimeWarning("Method L-BFGS-B cannot handle constraints.")
+
+        if method == "SLSQP":
+            # The batched SLSQP implementation only supports fixed features that
+            # do not differ between the items of the batch in the constraints (see
+            # the reasons above), so all items share the same constraints over the
+            # unfixed features.
+            unfixed_ineq, unfixed_eq, unfixed_nonlin = (
+                _remove_fixed_features_from_constraints(
+                    fixed_features=fixed_features,
+                    d=initial_conditions_all_features.shape[-1],
+                    inequality_constraints=inequality_constraints,
+                    equality_constraints=equality_constraints,
+                    nonlinear_inequality_constraints=nonlinear_inequality_constraints,
+                )
+            )
+            clamped_candidates = _project_to_equality_constraints_and_clamp(
+                X=clamped_candidates,
+                equality_constraints=unfixed_eq,
+                lower_bounds=lower_bounds,
+                upper_bounds=upper_bounds,
+            )
 
         batched_x0 = _arrayify(clamped_candidates).reshape(len(clamped_candidates), -1)
 
-        l_bfgs_b_bounds = translate_bounds_for_lbfgsb(
+        # The bounds are the same for L-BFGS-B and SLSQP.
+        batched_bounds = translate_bounds_for_lbfgsb(
             lower_bounds=lower_bounds,
             upper_bounds=upper_bounds,
             num_features=clamped_candidates.shape[-1],
@@ -238,18 +254,43 @@ def gen_candidates_scipy(
         )
 
         with threadpool_limits(limits=1, user_api="blas"):
-            xs, fs, results = fmin_l_bfgs_b_batched(
-                func=partial(f_np_wrapper, f=f, fixed_features=fixed_features),
-                # args is not necessary, done via the partial instead
-                x0=batched_x0,
-                # method=method, # method is not necessary as it is only l-bfgs-b
-                # jac=with_grad, this is assumed to be true
-                bounds=l_bfgs_b_bounds,
-                # constraints=constraints,
-                callback=options.get("callback", None),
-                pass_batch_indices=True,
-                **minimize_options,
-            )
+            if method == "L-BFGS-B":
+                xs, fs, results = fmin_l_bfgs_b_batched(
+                    func=partial(f_np_wrapper, f=f, fixed_features=fixed_features),
+                    # args is not necessary, done via the partial instead
+                    x0=batched_x0,
+                    # jac=with_grad, this is assumed to be true
+                    bounds=batched_bounds,
+                    callback=options.get("callback", None),
+                    pass_batch_indices=True,
+                    **minimize_options,
+                )
+            else:  # SLSQP
+                _, q, d = clamped_candidates.shape
+                constraints = make_batched_linear_constraints(
+                    q=q,
+                    d=d,
+                    inequality_constraints=unfixed_ineq,
+                    equality_constraints=unfixed_eq,
+                )
+                if unfixed_nonlin:
+                    # These constraints re-insert the fixed features internally.
+                    constraints += make_batched_nonlinear_inequality_constraints(
+                        nonlinear_inequality_constraints=unfixed_nonlin,
+                        q=q,
+                        d=d,
+                        device=clamped_candidates.device,
+                        dtype=clamped_candidates.dtype,
+                    )
+                xs, fs, results = fmin_slsqp_batched(
+                    func=partial(f_np_wrapper, f=f, fixed_features=fixed_features),
+                    x0=batched_x0,
+                    bounds=batched_bounds,
+                    constraints=constraints,
+                    callback=options.get("callback", None),
+                    pass_batch_indices=True,
+                    **minimize_options,
+                )
         for res in results:
             _process_scipy_result(res=res, options=options)
 
@@ -262,7 +303,7 @@ def gen_candidates_scipy(
 
         if use_parallel_mode is not False:
             msg = (
-                "Not using the parallel implementation of l-bfgs-b, as: "
+                "Not using the parallel implementation of l-bfgs-b or slsqp, as: "
                 + ", and ".join(why_not_fast_path)
             )
             if use_parallel_mode:
@@ -302,16 +343,14 @@ def gen_candidates_scipy(
             else:
                 fixed_features_ = None
 
-            _no_fixed_features = _remove_fixed_features_from_optimization(
-                fixed_features=fixed_features_,
-                acquisition_function=acquisition_function,
-                initial_conditions=None,
-                d=initial_conditions_all_features.shape[-1],
-                lower_bounds=None,
-                upper_bounds=None,
-                inequality_constraints=inequality_constraints,
-                equality_constraints=equality_constraints,
-                nonlinear_inequality_constraints=nonlinear_inequality_constraints,
+            unfixed_ineq, unfixed_eq, unfixed_nonlin = (
+                _remove_fixed_features_from_constraints(
+                    fixed_features=fixed_features_,
+                    d=initial_conditions_all_features.shape[-1],
+                    inequality_constraints=inequality_constraints,
+                    equality_constraints=equality_constraints,
+                    nonlinear_inequality_constraints=nonlinear_inequality_constraints,
+                )
             )
             bounds = make_scipy_bounds(
                 X=candidates_,
@@ -324,41 +363,29 @@ def gen_candidates_scipy(
                 fixed_features=fixed_features_,
             )
 
-            # Project initial conditions onto the equality constraint
-            # manifold so they satisfy constraints to numerical precision.
-            # MCMC-sampled initial conditions (from HitAndRunPolytopeSampler)
-            # may only approximately satisfy equality constraints.
-            unfixed_eq = _no_fixed_features.equality_constraints
-            if unfixed_eq:
-                candidates_ = project_to_equality_constraints(
-                    X=candidates_, equality_constraints=unfixed_eq
-                )
-                # Re-clamp after projection to stay within bounds.
-                candidates_ = columnwise_clamp(
-                    X=candidates_,
-                    lower=lower_bounds,
-                    upper=upper_bounds,
-                    raise_on_violation=False,
-                )
+            candidates_ = _project_to_equality_constraints_and_clamp(
+                X=candidates_,
+                equality_constraints=unfixed_eq,
+                lower_bounds=lower_bounds,
+                upper_bounds=upper_bounds,
+            )
 
             x0 = candidates_.flatten()
 
             constraints = make_scipy_linear_constraints(
                 shapeX=candidates_.shape,
-                inequality_constraints=_no_fixed_features.inequality_constraints,
-                equality_constraints=_no_fixed_features.equality_constraints,
+                inequality_constraints=unfixed_ineq,
+                equality_constraints=unfixed_eq,
             )
 
-            if _no_fixed_features.nonlinear_inequality_constraints:
+            if unfixed_nonlin:
                 # Make sure ``batch_limit`` is 1 for now.
                 if not (len(candidates_.shape) == 3 and candidates_.shape[0] == 1):
                     raise ValueError(
                         "`batch_limit` must be 1 when non-linear inequality "
                         "constraints are given."
                     )
-                nl_ineq_constraints = (
-                    _no_fixed_features.nonlinear_inequality_constraints
-                )
+                nl_ineq_constraints = unfixed_nonlin
                 # The constraints in ``nl_ineq_constraints`` have already been
                 # transformed by ``_generate_unfixed_nonlin_constraints`` to operate
                 # on the reduced (unfixed) variable and re-insert the fixed features
@@ -431,6 +458,41 @@ def gen_candidates_scipy(
         batch_acquisition = acquisition_function(clamped_candidates)
 
     return clamped_candidates, batch_acquisition
+
+
+def _project_to_equality_constraints_and_clamp(
+    X: Tensor,
+    equality_constraints: list[tuple[Tensor, Tensor, float]] | None,
+    lower_bounds: float | Tensor | None,
+    upper_bounds: float | Tensor | None,
+) -> Tensor:
+    r"""Project initial conditions onto the equality constraint manifold.
+
+    This makes them satisfy the constraints to numerical precision, e.g.
+    MCMC-sampled initial conditions (from ``HitAndRunPolytopeSampler``) may only
+    approximately satisfy equality constraints. The projection is followed by a
+    clamp to the bounds.
+
+    Args:
+        X: A ``b x q x d`` tensor of initial conditions.
+        equality_constraints: The equality constraints, see
+            ``project_to_equality_constraints``. Nothing is done if not given.
+        lower_bounds: Lower bounds for each column of ``X``.
+        upper_bounds: Upper bounds for each column of ``X``.
+
+    Returns:
+        The projected and clamped tensor.
+    """
+    if not equality_constraints:
+        return X
+    return columnwise_clamp(
+        X=project_to_equality_constraints(
+            X=X, equality_constraints=equality_constraints
+        ),
+        lower=lower_bounds,
+        upper=upper_bounds,
+        raise_on_violation=False,
+    )
 
 
 def _get_f_np_wrapper(shapeX, device, dtype, with_grad):
@@ -523,19 +585,9 @@ def _get_f_np_wrapper(shapeX, device, dtype, with_grad):
     return f_np_wrapper
 
 
-def get_reasons_against_fast_path(
-    method: str,
-    with_grad: bool,
-    minimize_options: dict[str, Any],
-    timeout_sec: float | None,
-) -> list[str]:
-    # this if-statement is a homage to pytorch's nn.MultiheadAttentionby by @swolchok
-    why_not_fast_path = []
-    if not method == "L-BFGS-B":
-        why_not_fast_path.append(f"method={method}, method needs to be L-BFGS-B")
-    if not with_grad:
-        why_not_fast_path.append("with_grad=False, it needs to be True")
-    if extra_keys := set(minimize_options.keys()) - {
+# The options accepted by the batched implementations, per method.
+FAST_PATH_OPTIONS: dict[str, set[str]] = {
+    "L-BFGS-B": {
         "maxiter",
         "disp",
         "iprint",
@@ -545,15 +597,66 @@ def get_reasons_against_fast_path(
         "factr",
         "tol",
         "maxls",
-    }:
+    },
+    "SLSQP": {"maxiter", "disp", "ftol", "tol"},
+}
+
+
+def get_reasons_against_fast_path(
+    method: str | Callable,
+    with_grad: bool,
+    minimize_options: dict[str, Any],
+    timeout_sec: float | None,
+    fixed_features: Mapping[int, float | Tensor] | None = None,
+    inequality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
+    equality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
+    nonlinear_inequality_constraints: list[tuple[Callable, bool]] | None = None,
+) -> list[str]:
+    # this if-statement is a homage to pytorch's nn.MultiheadAttentionby by @swolchok
+    why_not_fast_path = []
+    if method not in FAST_PATH_OPTIONS:
+        why_not_fast_path.append(
+            f"method={method}, method needs to be L-BFGS-B or SLSQP"
+        )
+    if not with_grad:
+        why_not_fast_path.append("with_grad=False, it needs to be True")
+    if extra_keys := set(minimize_options.keys()) - FAST_PATH_OPTIONS.get(
+        method, set()
+    ):
         why_not_fast_path.append(f"options={extra_keys} are not accepted")
     if timeout_sec is not None:
         why_not_fast_path.append(f"timeout_sec={timeout_sec}, it needs to be None")
+    batch_shaped_fixed_features = {
+        k
+        for k, ff in (fixed_features or {}).items()
+        if torch.is_tensor(ff) and ff.ndim > 0
+    }
+    if method == "SLSQP" and batch_shaped_fixed_features:
+        # Fixed features that differ between the items of the batch are only
+        # supported if they do not enter the constraints, as all items share the
+        # same constraints (on the unfixed features).
+        if nonlinear_inequality_constraints:
+            why_not_fast_path.append(
+                "fixed_features are batch shaped and nonlinear constraints are "
+                "given, this is not supported for SLSQP"
+            )
+        constrained_features = {
+            i
+            for indices, _, _ in (inequality_constraints or [])
+            + (equality_constraints or [])
+            for i in (indices if indices.ndim == 1 else indices[:, -1]).tolist()
+        }
+        if shared := batch_shaped_fixed_features & constrained_features:
+            why_not_fast_path.append(
+                f"fixed_features are batch shaped for features {sorted(shared)}, "
+                "which appear in linear constraints, this is not supported for SLSQP"
+            )
     if not check_scipy_version_at_least(
         minor=SCIPY_MIN_VERSION
     ) or check_scipy_version_at_least(minor=SCIPY_UNTESTED_VERSION):  # pragma: no cover
         # In SciPy 1.15.0, the fortran implementation of L-BFGS-B was
-        # translated to C changing its interface slightly.
+        # translated to C changing its interface slightly. The same happened for
+        # SLSQP in SciPy 1.16.0.
         # Additionally, we don't know what the future might hold in scipy,
         # thus we use this function to use less optimized code for too new
         # scipy versions.
@@ -562,6 +665,67 @@ def get_reasons_against_fast_path(
             f"1.{SCIPY_UNTESTED_VERSION}.x."
         )
     return why_not_fast_path
+
+
+def _get_minimize_options(options: dict[str, Any]) -> dict[str, Any]:
+    r"""The options of ``gen_candidates_scipy`` that are passed to the optimizer."""
+    return {
+        k: v
+        for k, v in options.items()
+        if k
+        not in [
+            "method",
+            "callback",
+            "with_grad",
+            "max_optimization_problem_aggregation_size",
+        ]
+    }
+
+
+def _get_method_and_reasons_against_fast_path(
+    options: dict[str, Any],
+    timeout_sec: float | None,
+    fixed_features: Mapping[int, float | Tensor] | None,
+    inequality_constraints: list[tuple[Tensor, Tensor, float]] | None,
+    equality_constraints: list[tuple[Tensor, Tensor, float]] | None,
+    nonlinear_inequality_constraints: list[tuple[Callable, bool]] | None,
+) -> tuple[str | Callable, list[str]]:
+    r"""The method used by ``gen_candidates_scipy`` and the reasons against using
+    its batched implementation (the "fast path"), given its arguments.
+
+    This is also used by ``optimize_acqf`` to decide whether all restarts can be
+    passed to ``gen_candidates_scipy`` at once.
+
+    Args:
+        options: The ``options`` passed to ``gen_candidates_scipy``.
+        timeout_sec: The ``timeout_sec`` passed to ``gen_candidates_scipy``.
+        fixed_features: The ``fixed_features`` passed to ``gen_candidates_scipy``.
+        inequality_constraints: The linear inequality constraints passed to
+            ``gen_candidates_scipy``.
+        equality_constraints: The linear equality constraints passed to
+            ``gen_candidates_scipy``.
+        nonlinear_inequality_constraints: The nonlinear inequality constraints
+            passed to ``gen_candidates_scipy``.
+
+    Returns:
+        The method and the (possibly empty) list of reasons against the fast path.
+    """
+    is_constrained = (
+        nonlinear_inequality_constraints
+        or equality_constraints
+        or inequality_constraints
+    )
+    method = options.get("method", "SLSQP" if is_constrained else "L-BFGS-B")
+    return method, get_reasons_against_fast_path(
+        method=method,
+        with_grad=options.get("with_grad", True),
+        minimize_options=_get_minimize_options(options),
+        timeout_sec=timeout_sec,
+        fixed_features=fixed_features,
+        inequality_constraints=inequality_constraints,
+        equality_constraints=equality_constraints,
+        nonlinear_inequality_constraints=nonlinear_inequality_constraints,
+    )
 
 
 def gen_candidates_torch(
