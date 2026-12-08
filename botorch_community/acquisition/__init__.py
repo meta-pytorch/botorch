@@ -22,10 +22,18 @@ from botorch_community.acquisition.rei import (
     qLogRegionalExpectedImprovement,
 )
 from botorch_community.acquisition.scorebo import qSelfCorrectingBayesianOptimization
+from botorch_community.acquisition.signed_confidence_bound import SignedConfidenceBound
+from botorch_community.acquisition.three_point_infill import (
+    optimize_acqf_three_point_infill,
+    ThreePointInfillResult,
+)
 
 __all__ = [
     "LocalEntropySearch",
     "LogRegionalExpectedImprovement",
+    "SignedConfidenceBound",
+    "ThreePointInfillResult",
+    "optimize_acqf_three_point_infill",
     "qAlphaEntropySearch",
     "qBayesianQueryByComittee",
     "qBayesianVarianceReduction",

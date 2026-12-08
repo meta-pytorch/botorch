@@ -24,6 +24,10 @@
     "title": "Multi-Information Source BO with Augmented GP"
   },
   {
+    "id": "three_point_infill",
+    "title": "Three-point infill versus a q-batch baseline"
+  },
+  {
     "id": "vbll_thompson_sampling",
     "title": "Variational Bayesian Last Layers for BO"
   }
