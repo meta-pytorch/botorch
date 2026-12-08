@@ -375,6 +375,9 @@ def gen_batch_initial_conditions(
 
     while factor < max_factor:
         with warnings.catch_warnings(record=True) as ws:
+            # The recorded warnings trigger the resampling below, so record
+            # ``BadInitialCandidatesWarning`` regardless of the caller's filters.
+            warnings.simplefilter("always", category=BadInitialCandidatesWarning)
             n = raw_samples * factor
             if generator is not None:
                 X_rnd = generator(n, q, seed)
