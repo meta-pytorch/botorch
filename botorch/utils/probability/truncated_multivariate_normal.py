@@ -85,7 +85,10 @@ class TruncatedMultivariateNormal(MultivariateNormal):
                 super().log_prob(value) - self.log_partition,
                 neg_inf,
             )
-        return torch.full(value.shape[: -len(self.event_shape)], neg_inf)
+        # Match the shape of the in-bounds result, which also broadcasts over the
+        # batch shape when the bounds and value are not batched.
+        shape = torch.broadcast_shapes(inbounds.shape, self.batch_shape)
+        return torch.full(shape, neg_inf, dtype=value.dtype, device=value.device)
 
     def rsample(self, sample_shape: torch.Size = torch.Size()) -> Tensor:  # noqa: B008
         r"""Draw samples from the Truncated Multivariate Normal.
