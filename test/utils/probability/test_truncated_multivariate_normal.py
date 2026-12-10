@@ -146,6 +146,24 @@ class TestTruncatedMultivariateNormal(BotorchTestCase):
                     self.assertEqual(actual.dtype, expected.dtype)
                     self.assertEqual(actual.device, expected.device)
 
+    def test_log_prob_shared_bounds(self):
+        # A batched distribution with unbatched bounds and an unbatched value: the
+        # bounds check is a scalar, but the result has the distribution batch shape.
+        tkwargs = {"dtype": torch.float64}
+        ndim = 3
+        loc = torch.zeros(2, ndim, **tkwargs)
+        scale_tril = torch.eye(ndim, **tkwargs).expand(2, ndim, ndim)
+        bounds = torch.tensor([[-1.0, 1.0]] * ndim, **tkwargs)
+        trunc = TruncatedMultivariateNormal(
+            loc=loc, scale_tril=scale_tril, bounds=bounds
+        )
+        expected = trunc.log_prob(torch.zeros(ndim, **tkwargs))
+        actual = trunc.log_prob(torch.full((ndim,), 2.0, **tkwargs))
+        self.assertEqual(expected.shape, torch.Size([2]))
+        self.assertEqual(actual.shape, expected.shape)
+        self.assertEqual(actual.dtype, expected.dtype)
+        self.assertTrue(actual.eq(-float("inf")).all())
+
     def test_rsample_with_batch_shape(self):
         batch_shape = torch.Size([2, 3])
         event_size = 4
