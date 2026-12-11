@@ -8,6 +8,10 @@
     "title": "BO with Binary Black-box Constraint"
   },
   {
+    "id": "cost_aware_policy",
+    "title": "Cost-aware BO with PBGI / LogEIPC and Matched Stopping"
+  },
+  {
     "id": "furbo",
     "title": "Feasibility-driven Trust Region Bayesian Optimization (FuRBO)"
   },
