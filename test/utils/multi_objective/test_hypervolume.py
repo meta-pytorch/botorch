@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from itertools import product
+from unittest import mock
 
 import torch
 from botorch.exceptions.errors import BotorchError, BotorchTensorDimensionError
@@ -14,6 +15,7 @@ from botorch.utils.multi_objective.box_decompositions.dominated import (
     DominatedPartitioning,
 )
 from botorch.utils.multi_objective.hypervolume import (
+    _hypervolume_sweep,
     get_hypervolume_maximizing_subset,
     Hypervolume,
     infer_reference_point,
@@ -301,6 +303,67 @@ class TestHypervolume(BotorchTestCase):
             # inputs that require gradients
             Y = Y.clone().requires_grad_(True)
             self.assertEqual(hv.compute(Y), expected)
+
+    def test_hypervolume_infinite(self):
+        inf = float("inf")
+        for dtype in (torch.float, torch.double):
+            tkwargs = {"device": self.device, "dtype": dtype}
+            # zero-height strips next to an infinite point add no volume
+            hv = Hypervolume(torch.zeros(2, **tkwargs))
+            Y = torch.tensor([[2.0, inf], [1.0, 1.0]], **tkwargs)
+            self.assertEqual(hv.compute(Y[:1]), inf)
+            self.assertEqual(hv.compute(Y), inf)
+            Y = torch.tensor([[inf, 2.0], [inf, 1.0], [1.0, 3.0]], **tkwargs)
+            self.assertEqual(hv.compute(Y), inf)
+            for m in (1, 2, 3, 4, 5):
+                ref_point = torch.linspace(-1.0, 0.5, m, **tkwargs)
+                hv = Hypervolume(ref_point)
+                Y = ref_point + torch.tensor([[1.0], [2.0], [0.5]], **tkwargs)
+                Y[0, -1] += 1.0
+                expected = hv.compute(Y)
+                self.assertLess(expected, inf)
+                for i in range(m):
+                    point = ref_point + 1.0
+                    point[i] = inf
+                    Y_inf = torch.cat([Y, point.unsqueeze(0), Y])
+                    self.assertEqual(hv.compute(Y_inf), inf)
+                    if m > 1:
+                        # an infinite point on the boundary of the reference box
+                        # has zero volume
+                        point[i - 1] = ref_point[i - 1]
+                        Y_inf = torch.cat([Y, point.unsqueeze(0), Y])
+                        self.assertAlmostEqual(
+                            hv.compute(Y_inf), expected, delta=1e-6 * expected
+                        )
+
+    def test_hypervolume_keeps_slice_front(self):
+        # The front of each slice is kept between slices and updated with the
+        # new point, rather than recomputed from scratch for every slice. On
+        # these inputs, recomputing it calls ``_hypervolume_sweep`` about 1.2
+        # million times.
+        n, m = 40, 8
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        hv = Hypervolume(torch.zeros(m, **tkwargs))
+        i = torch.arange(n, **tkwargs)
+        a, b = (i + 1) / n, (n - i) / n
+        inputs = [
+            # the first objective increases, all the others decrease
+            torch.stack([a] + [b] * (m - 1), dim=-1),
+            # the last objective decreases, all the others increase
+            torch.stack([b] + [a] * (m - 2) + [b], dim=-1),
+        ]
+        for Y in inputs:
+            with mock.patch(
+                "botorch.utils.multi_objective.hypervolume._hypervolume_sweep",
+                wraps=_hypervolume_sweep,
+            ) as mock_sweep:
+                volume = hv.compute(Y)
+            self.assertLessEqual(mock_sweep.call_count, n * n)
+            expected = _legacy_hypervolume(hv.ref_point, Y)
+            self.assertAlmostEqual(volume, expected, delta=1e-12 * expected)
+        # closed form for the first input
+        expected = sum((b ** (m - 1)).tolist()) / n
+        self.assertAlmostEqual(hv.compute(inputs[0]), expected, delta=1e-12 * expected)
 
 
 class TestGetReferencePoint(BotorchTestCase):

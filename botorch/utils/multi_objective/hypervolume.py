@@ -23,6 +23,11 @@ References
     calculating hypervolume. IEEE Transactions on Evolutionary Computation,
     10(1):29-38, 2006.
 
+.. [While2012]
+    L. While, L. Bradstreet, and L. Barone. A fast way of calculating exact
+    hypervolumes. IEEE Transactions on Evolutionary Computation, 16(1):86-95,
+    2012.
+
 .. [Beume2009]
     N. Beume, C. M. Fonseca, M. Lopez-Ibanez, L. Paquete, and J. Vahrenhold.
     On the complexity of computing the hypervolume indicator. IEEE Transactions
@@ -37,6 +42,7 @@ from bisect import bisect_left
 from collections.abc import Callable
 from copy import deepcopy
 from itertools import combinations
+from math import prod
 from operator import itemgetter
 
 import torch
@@ -165,8 +171,10 @@ def infer_reference_point(
 class Hypervolume:
     r"""Exact hypervolume computation.
 
-    Maximization is assumed. Points that do not weakly dominate the reference
-    point are ignored; dominated and duplicate points are allowed.
+    Maximization is assumed. Points that do not strictly dominate the reference
+    point in all objectives add no volume and are ignored; dominated and
+    duplicate points are allowed. If any other point has an infinite objective
+    value, the hypervolume is infinite.
 
     The algorithm depends on the number of objectives ``m``:
 
@@ -178,9 +186,9 @@ class Hypervolume:
       [Fonseca2006]_, [Beume2009]_. This takes ``O(n log n)`` comparisons.
     - ``m > 3``: the hypervolume is computed by slicing along the last objective
       [While2006]_, i.e. as the sum of the ``(m - 1)``-dimensional hypervolumes
-      of the slices, recursing down to the three-dimensional sweep. Points
-      that are found to be dominated within a slice are dropped from all
-      subsequent slices.
+      of the slices. The front of each slice is kept between slices, and its
+      hypervolume is updated with the exclusive contribution of each new point
+      [While2012]_, recursing down to the three-dimensional sweep.
 
     The computation is not differentiable. For ``m = 2``, it runs on the device
     and in the dtype of the inputs. For ``m >= 3``, it runs in Python on a copy of
@@ -240,12 +248,17 @@ class Hypervolume:
             )
         ref_point = self.ref_point
         pareto_Y = pareto_Y.detach()
-        better_than_ref = (pareto_Y >= ref_point).all(dim=-1)
+        # A point that does not strictly dominate the reference point in all
+        # objectives only dominates a set of measure zero, so it can be dropped.
+        better_than_ref = (pareto_Y > ref_point).all(dim=-1)
         # shift the points so that the reference point is the origin
         pareto_Y = pareto_Y[better_than_ref] - ref_point
         n, m = pareto_Y.shape
         if n == 0:
             return 0.0
+        elif torch.isinf(pareto_Y).any():
+            # The box between the reference point and such a point is unbounded.
+            return float("inf")
         elif m == 1:
             return pareto_Y.max().item()
         elif m == 2:
@@ -378,9 +391,7 @@ def _compute_hypervolume_2d(Y: Tensor) -> float:
     return (Y[order, 0] * dy).sum().item()
 
 
-def _hypervolume_sweep_3d(
-    points: list[list[float]], dominated: list[int] | None = None
-) -> float:
+def _hypervolume_sweep_3d(points: list[list[float]]) -> float:
     r"""Compute the hypervolume of a set of points in three dimensions.
 
     This sweeps along the third objective in decreasing order and keeps the
@@ -392,9 +403,6 @@ def _hypervolume_sweep_3d(
         points: A list of ``n`` non-negative points, sorted by their third
             objective in decreasing order. Only the first three objectives of
             each point are used.
-        dominated: An optional list. If provided, the indices (in increasing
-            order) of the points that are weakly dominated by a preceding point
-            are appended to it.
 
     Returns:
         The hypervolume.
@@ -411,11 +419,9 @@ def _hypervolume_sweep_3d(
         # It has the largest ``y`` among those points.
         j = bisect_left(xs, x)
         n_front = len(xs)
-        if j < n_front and ys[j] >= y:
-            # the point is weakly dominated and does not change the area
-            if dominated is not None:
-                dominated.append(i)
-        else:
+        # If ``ys[j] >= y``, the point is weakly dominated by the front and does
+        # not change the area.
+        if j == n_front or ys[j] < y:
             # Add the area of the region dominated by the point but not by the
             # front, walking left over the points on the front that it dominates.
             height = ys[j] if j < n_front else 0.0
@@ -437,56 +443,60 @@ def _hypervolume_sweep_3d(
     return volume
 
 
-def _hypervolume_sweep(
-    points: list[list[float]], m: int, dominated: list[int] | None = None
-) -> float:
+def _hypervolume_sweep(points: list[list[float]], m: int) -> float:
     r"""Compute the hypervolume of a set of points in ``m >= 3`` dimensions.
 
     This slices along objective ``m - 1`` [While2006]_: the points are swept in
     decreasing order of that objective, and the hypervolume is the sum of the
     ``(m - 1)``-dimensional hypervolumes of the points swept so far, each
-    multiplied by the thickness of its slice. The recursion ends with
-    ``_hypervolume_sweep_3d``.
+    multiplied by the thickness of its slice. The ``(m - 1)``-dimensional
+    hypervolume is not recomputed for every slice. Instead, the non-dominated
+    points of the slice are kept between slices, and the hypervolume is updated
+    with the exclusive contribution of each new point. That is the volume
+    dominated by the new point minus the hypervolume of the points of the slice
+    limited to the box dominated by the new point [While2012]_. The limited
+    points are often dominated by each other, which keeps the recursion small.
+    The recursion ends with ``_hypervolume_sweep_3d``.
 
     Args:
-        points: A list of ``n`` non-negative points, sorted by objective ``m - 1``
+        points: A list of ``n`` positive points, sorted by objective ``m - 1``
             in decreasing order. Only the first ``m`` objectives of each point
             are used.
         m: The number of objectives.
-        dominated: An optional list. If provided, the indices (in increasing
-            order) of the points that are weakly dominated by a preceding point
-            are appended to it. Not all such points are necessarily found.
 
     Returns:
         The hypervolume.
     """
     if m == 3:
-        return _hypervolume_sweep_3d(points=points, dominated=dominated)
-    # The points of the current slice, sorted by objective ``m - 2`` in decreasing
-    # order, the negated values of that objective, and the indices of the points.
-    slice_points: list[list[float]] = []
-    keys: list[float] = []
-    indices: list[int] = []
+        return _hypervolume_sweep_3d(points=points)
+    k = m - 1
+    key = itemgetter(k - 1)
+    # the points of the current slice that are not weakly dominated by another
+    # point of the slice, in the first ``k`` objectives
+    front: list[list[float]] = []
+    area = 0.0
     volume = 0.0
     n = len(points)
     for i in range(n):
         point = points[i]
-        key = -point[m - 2]
-        pos = bisect_left(keys, key)
-        slice_points.insert(pos, point)
-        keys.insert(pos, key)
-        indices.insert(pos, i)
-        sub_dominated: list[int] = []
-        area = _hypervolume_sweep(points=slice_points, m=m - 1, dominated=sub_dominated)
-        # A point that is dominated in the first ``m - 1`` objectives by another
-        # point in the slice remains dominated in all subsequent slices.
-        for idx in reversed(sub_dominated):
-            # All other points in the slice are at least as good as the newest
-            # point in objective ``m - 1``, so if that point is dominated in the
-            # first ``m - 1`` objectives, it is dominated in all ``m`` objectives.
-            if dominated is not None and indices[idx] == i:
-                dominated.append(i)
-            del slice_points[idx], keys[idx], indices[idx]
+        new = point[:k]
+        # the points of the slice, limited to the box dominated by the new point
+        limited = [list(map(min, other, new)) for other in front]
+        # If a point of the slice weakly dominates the new point, the new point
+        # does not change the area of this or any later slice.
+        if new not in limited:
+            if limited:
+                # drop the points of the slice that the new point dominates
+                front = [
+                    other
+                    for other, other_limited in zip(front, limited)
+                    if other_limited != other
+                ]
+                limited.sort(key=key, reverse=True)
+                area += prod(new) - _hypervolume_sweep(points=limited, m=k)
+            else:
+                area += prod(new)
+            front.append(new)
         z_next = points[i + 1][m - 1] if i + 1 < n else 0.0
         volume += area * (point[m - 1] - z_next)
     return volume
