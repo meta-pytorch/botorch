@@ -41,9 +41,11 @@ import warnings
 from bisect import bisect_left
 from collections.abc import Callable
 from copy import deepcopy
+from fractions import Fraction
 from itertools import combinations
-from math import prod
+from math import isfinite, prod
 from operator import itemgetter
+from typing import TypeVar
 
 import torch
 from botorch.acquisition.cached_cholesky import CachedCholeskyMCSamplerMixin
@@ -79,6 +81,7 @@ from torch import Tensor
 
 
 MIN_Y_RANGE = 1e-7
+_SweepScalar = TypeVar("_SweepScalar", float, Fraction)
 
 
 def infer_reference_point(
@@ -264,7 +267,18 @@ class Hypervolume:
         elif m == 2:
             return _compute_hypervolume_2d(pareto_Y)
         points = sorted(pareto_Y.tolist(), key=itemgetter(m - 1), reverse=True)
-        return _hypervolume_sweep(points=points, m=m)
+        volume = float(_hypervolume_sweep(points=points, m=m))
+        if isfinite(volume):
+            return volume
+
+        # A slice can overflow even when its contribution to the total volume
+        # fits in a float. Retry with exact arithmetic before rounding the result.
+        exact_points = [[Fraction(value) for value in point] for point in points]
+        exact_volume = _hypervolume_sweep(points=exact_points, m=m)
+        try:
+            return float(exact_volume)
+        except OverflowError:
+            return float("inf")
 
     def _hv_recursive(self, i: int, n_pareto: int, bounds: Tensor) -> float:
         r"""Recursive method for hypervolume calculation.
@@ -391,7 +405,7 @@ def _compute_hypervolume_2d(Y: Tensor) -> float:
     return (Y[order, 0] * dy).sum().item()
 
 
-def _hypervolume_sweep_3d(points: list[list[float]]) -> float:
+def _hypervolume_sweep_3d(points: list[list[_SweepScalar]]) -> float | Fraction:
     r"""Compute the hypervolume of a set of points in three dimensions.
 
     This sweeps along the third objective in decreasing order and keeps the
@@ -407,10 +421,10 @@ def _hypervolume_sweep_3d(points: list[list[float]]) -> float:
     Returns:
         The hypervolume.
     """
-    xs: list[float] = []
-    ys: list[float] = []
-    area = 0.0
-    volume = 0.0
+    xs: list[_SweepScalar] = []
+    ys: list[_SweepScalar] = []
+    area: float | Fraction = 0
+    volume: float | Fraction = 0
     n = len(points)
     for i in range(n):
         point = points[i]
@@ -424,7 +438,7 @@ def _hypervolume_sweep_3d(points: list[list[float]]) -> float:
         if j == n_front or ys[j] < y:
             # Add the area of the region dominated by the point but not by the
             # front, walking left over the points on the front that it dominates.
-            height = ys[j] if j < n_front else 0.0
+            height = ys[j] if j < n_front else 0
             # a point with ``x_j == x`` and ``y_j < y`` is dominated, too
             end = j + 1 if j < n_front and xs[j] == x else j
             right = x
@@ -434,16 +448,16 @@ def _hypervolume_sweep_3d(points: list[list[float]]) -> float:
                 height = ys[k]
                 right = xs[k]
                 k -= 1
-            area += (right - (xs[k] if k >= 0 else 0.0)) * (y - height)
+            area += (right - (xs[k] if k >= 0 else 0)) * (y - height)
             # replace the dominated points on the front with the new point
             xs[k + 1 : end] = [x]
             ys[k + 1 : end] = [y]
-        z_next = points[i + 1][2] if i + 1 < n else 0.0
+        z_next = points[i + 1][2] if i + 1 < n else 0
         volume += area * (point[2] - z_next)
     return volume
 
 
-def _hypervolume_sweep(points: list[list[float]], m: int) -> float:
+def _hypervolume_sweep(points: list[list[_SweepScalar]], m: int) -> float | Fraction:
     r"""Compute the hypervolume of a set of points in ``m >= 3`` dimensions.
 
     This slices along objective ``m - 1`` [While2006]_: the points are swept in
@@ -473,9 +487,9 @@ def _hypervolume_sweep(points: list[list[float]], m: int) -> float:
     key = itemgetter(k - 1)
     # the points of the current slice that are not weakly dominated by another
     # point of the slice, in the first ``k`` objectives
-    front: list[list[float]] = []
-    area = 0.0
-    volume = 0.0
+    front: list[list[_SweepScalar]] = []
+    area: float | Fraction = 0
+    volume: float | Fraction = 0
     n = len(points)
     for i in range(n):
         point = points[i]
@@ -497,7 +511,7 @@ def _hypervolume_sweep(points: list[list[float]], m: int) -> float:
             else:
                 area += prod(new)
             front.append(new)
-        z_next = points[i + 1][m - 1] if i + 1 < n else 0.0
+        z_next = points[i + 1][m - 1] if i + 1 < n else 0
         volume += area * (point[m - 1] - z_next)
     return volume
 

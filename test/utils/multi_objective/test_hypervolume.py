@@ -336,6 +336,18 @@ class TestHypervolume(BotorchTestCase):
                             hv.compute(Y_inf), expected, delta=1e-6 * expected
                         )
 
+    def test_hypervolume_overflow(self):
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        hv = Hypervolume(torch.zeros(4, **tkwargs))
+        Y = torch.tensor(
+            [[1e104, 1e104, 1e104, 1.0], [2e104, 1e104, 1e104, 0.5]], **tkwargs
+        )
+        self.assertEqual(hv.compute(Y), float("inf"))
+
+        # The slice volumes still overflow, but the total volume fits in a float.
+        Y[:, -1] *= 1e-12
+        self.assertAlmostEqual(hv.compute(Y) / 1.5e300, 1.0, places=14)
+
     def test_hypervolume_keeps_slice_front(self):
         # The front of each slice is kept between slices and updated with the
         # new point, rather than recomputed from scratch for every slice. On
