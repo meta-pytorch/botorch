@@ -437,6 +437,41 @@ class TestGenBatchInitialCandidates(BotorchTestCase):
                         torch.all(batch_initial_conditions[..., idx] == val)
                     )
 
+    def test_gen_batch_initial_conditions_warning_filters(self) -> None:
+        # ``gen_batch_initial_conditions`` draws new raw samples if it records a
+        # ``BadInitialCandidatesWarning``. This must not depend on the warning
+        # filters of the caller.
+        for dtype, action in product((torch.float, torch.double), ("ignore", "error")):
+            bounds = torch.tensor([[0, 0], [1, 1]], device=self.device, dtype=dtype)
+            # All acquisition values of the first draw are equal.
+            bad_samples = torch.zeros(10, 1, 2, device=self.device, dtype=dtype)
+            good_samples = torch.linspace(0.1, 1, 20, device=self.device, dtype=dtype)
+            good_samples = good_samples.view(20, 1, 1).repeat(1, 1, 2)
+            with (
+                mock.patch(
+                    "botorch.optim.initializers.draw_sobol_samples",
+                    side_effect=[bad_samples, good_samples],
+                ) as mock_draw_sobol_samples,
+                warnings.catch_warnings(),
+            ):
+                warnings.simplefilter(action, category=BadInitialCandidatesWarning)
+                batch_initial_conditions = gen_batch_initial_conditions(
+                    acq_function=MockAcquisitionFunction(),
+                    bounds=bounds,
+                    q=1,
+                    num_restarts=2,
+                    raw_samples=10,
+                    options={"seed": 1234},
+                )
+            # The second draw uses twice as many raw samples.
+            self.assertEqual(mock_draw_sobol_samples.call_count, 2)
+            self.assertEqual(mock_draw_sobol_samples.call_args.kwargs["n"], 20)
+            # The initial conditions are selected from the second draw and include
+            # its best sample.
+            self.assertEqual(batch_initial_conditions.shape, torch.Size([2, 1, 2]))
+            self.assertTrue((batch_initial_conditions > 0).all())
+            self.assertEqual(batch_initial_conditions.max().item(), 1.0)
+
     def test_gen_batch_initial_conditions_warning(self) -> None:
         for dtype in (torch.float, torch.double):
             bounds = torch.tensor([[0, 0], [1, 1]], device=self.device, dtype=dtype)
