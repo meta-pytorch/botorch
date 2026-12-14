@@ -203,6 +203,13 @@ class TestHypervolume(BotorchTestCase):
             volume = hv.compute(pareto_Y)
             self.assertTrue(abs(volume - 0.42127855991587) < EPS)
 
+    def test_legacy_hypervolume_base_cases(self):
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        ref_point = torch.zeros(1, **tkwargs)
+        Y = torch.tensor([[1.0], [2.0]], **tkwargs)
+        self.assertEqual(_legacy_hypervolume(ref_point, Y[:0]), 0.0)
+        self.assertEqual(_legacy_hypervolume(ref_point, Y), 2.0)
+
     def test_hypervolume_matches_reference(self):
         generator = torch.Generator().manual_seed(0)
         # (m, n) for the comparison against the previous implementation, and
