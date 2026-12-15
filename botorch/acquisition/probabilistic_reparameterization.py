@@ -29,6 +29,25 @@ from torch.autograd import Function
 from torch.nn.functional import one_hot
 
 
+def _sample_integers(
+    lo: Tensor, hi: Tensor, p_hi: Tensor, u: Tensor
+) -> tuple[Tensor, Tensor]:
+    r"""Sample integer values given uniform samples.
+
+    Args:
+        lo: The outcomes when rounding down.
+        hi: The outcomes when rounding up.
+        p_hi: The probabilities of rounding up.
+        u: Uniform random samples.
+
+    Returns:
+        A two-element tuple containing the sampled integer values, and a boolean
+        tensor indicating where each sample rounded up.
+    """
+    rounded_up = u <= p_hi
+    return torch.where(rounded_up, hi, lo), rounded_up
+
+
 class _MCProbabilisticReparameterization(Function):
     r"""Evaluate the acquisition function via probabistic reparameterization.
 
@@ -84,29 +103,29 @@ class _MCProbabilisticReparameterization(Function):
             ctx.ma_hidden = ma_hidden
             ctx.X_shape = X.shape
             tilde_x_samples = input_tf(X.unsqueeze(-3))
-            # save the rounding component
-
-            rounding_component = tilde_x_samples.clone()
-            if integer_indices.shape[0] > 0:
-                X_integer_params = X[..., integer_indices].unsqueeze(-3)
-                rounding_component[..., integer_indices] = (
-                    (tilde_x_samples[..., integer_indices] - X_integer_params > 0)
-                    | (X_integer_params == 1)
-                ).to(tilde_x_samples)
-            if categorical_indices.shape[0] > 0:
-                rounding_component[..., categorical_indices] = tilde_x_samples[
-                    ..., categorical_indices
-                ]
-            ctx.rounding_component = rounding_component[..., ctx.discrete_indices]
-            ctx.tau = input_tf["round"].tau
-            if hasattr(input_tf["round"], "base_samples"):
-                ctx.base_samples = input_tf["round"].base_samples.detach()
-            # save the probabilities
             if "unnormalize" in input_tf:
                 unnormalized_X = input_tf["unnormalize"](X)
             else:
                 unnormalized_X = X
-            # this is only for the integer parameters
+            # save the rounding component
+            rounding_component = tilde_x_samples.clone()
+            if integer_indices.shape[0] > 0:
+                # for integers: whether each sample rounded up
+                lo, hi, p_hi = input_tf["round"].get_integer_rounding_tuple(
+                    unnormalized_X.detach().unsqueeze(-3)
+                )
+                _, rounded_up = _sample_integers(
+                    lo=lo, hi=hi, p_hi=p_hi, u=input_tf["round"].base_samples
+                )
+                rounding_component[..., integer_indices] = rounded_up.to(
+                    tilde_x_samples
+                )
+            ctx.rounding_component = rounding_component[..., ctx.discrete_indices]
+            ctx.tau = input_tf["round"].tau
+            if hasattr(input_tf["round"], "base_samples"):
+                ctx.base_samples = input_tf["round"].base_samples.detach()
+            # save the probabilities of rounding up (integers) and of each
+            # category (categoricals)
             ctx.prob = input_tf["round"].get_rounding_prob(unnormalized_X)
 
             if categorical_indices.shape[0] > 0:
@@ -364,6 +383,31 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
             self.register_buffer("integer_bounds", one_hot_bounds[:, integer_indices])
         self.tau = tau
 
+    def get_integer_rounding_tuple(self, X: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        r"""Compute the distribution over rounded values for each integer parameter.
+
+        Each integer parameter is rounded according to its fractional part.
+
+        Args:
+            X: A ``batch_shape x n x d``-dim tensor of inputs in the raw
+                (unnormalized) integer space.
+
+        Returns:
+            A three-element tuple containing
+
+            - A ``batch_shape x n x n_integer``-dim tensor ``lo`` of the outcomes
+              when rounding down.
+            - A ``batch_shape x n x n_integer``-dim tensor ``hi`` of the outcomes
+              when rounding up.
+            - A ``batch_shape x n x n_integer``-dim tensor ``p_hi`` of the
+              probabilities of rounding up. This is differentiable w.r.t. ``X``.
+        """
+        X_int = X[..., self.integer_indices]
+        lo = X_int.floor()
+        p_hi = torch.sigmoid((X_int - lo - 0.5) / self.tau)
+        lb, ub = self.integer_bounds.to(X_int)
+        return lo.clamp(lb, ub), (lo + 1).clamp(lb, ub), p_hi
+
     def get_rounding_prob(self, X: Tensor) -> Tensor:
         r"""Compute dimension-wise probability of rounding up elements of X.
 
@@ -378,12 +422,8 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
         X_prob = X.detach().clone()
         if self.integer_indices is not None:
             # compute probabilities for integers
-            X_int = X_prob[..., self.integer_indices]
-            X_int_abs = X_int.abs()
-            offset = X_int_abs.floor()
-            X_prob[..., self.integer_indices] = torch.sigmoid(
-                (X_int_abs - offset - 0.5) / self.tau
-            )
+            _, _, p_hi = self.get_integer_rounding_tuple(X_prob)
+            X_prob[..., self.integer_indices] = p_hi
         # compute probabilities for categoricals
         for start, end in zip(self.categorical_starts, self.categorical_ends):
             X_categ = X_prob[..., start:end]
@@ -445,7 +485,7 @@ class AnalyticProbabilisticReparameterizationInputTransform(
 
     def __init__(
         self,
-        one_hot_bounds: Tensor = None,
+        one_hot_bounds: Tensor,
         integer_indices: list[int] | None = None,
         categorical_features: dict[int, int] | None = None,
         transform_on_train: bool = False,
@@ -575,26 +615,14 @@ class AnalyticProbabilisticReparameterizationInputTransform(
         X = X.unsqueeze(-3)
         if self.integer_indices is not None:
             # compute probabilities for integers
-            X_int = X[..., self.integer_indices]
-            X_int_abs = X_int.abs()
-            offset = X_int_abs.floor()
-            # note we don't actually need the sigmoid here
-            X_prob_int = torch.sigmoid((X_int_abs - offset - 0.5) / self.tau)
-            # X_prob_int = X_int_abs - offset
-            for int_idx, idx in enumerate(self.integer_indices):
-                offset_i = offset[..., int_idx]
-                all_discrete_i = all_discrete_options[..., idx]
-                diff = (offset_i + 1) - all_discrete_i
-                round_up_mask = diff == 0
-                round_down_mask = diff == 1
-                neither_mask = ~(round_up_mask | round_down_mask)
-                prob = X_prob_int[..., int_idx].expand(round_up_mask.shape)
-                # need to be careful with in-place ops here for autograd
-                X_prob[round_up_mask] = X_prob[round_up_mask] * prob[round_up_mask]
-                X_prob[round_down_mask] = X_prob[round_down_mask] * (
-                    1 - prob[round_down_mask]
-                )
-                X_prob[neither_mask] = X_prob[neither_mask] * 0
+            # each is batch_shape x 1 x n x n_integer
+            lo, hi, p_hi = self.get_integer_rounding_tuple(X)
+            # batch_shape x n_discrete x n x n_integer
+            options_int = all_discrete_options[..., self.integer_indices]
+            # if lo == hi after clamping, both terms contribute, so the
+            # probabilities of the two branches are summed
+            prob_int = p_hi * (options_int == hi) + (1 - p_hi) * (options_int == lo)
+            X_prob = X_prob * prob_int.prod(dim=-1)
 
         # compute probabilities for categoricals
         for start, end in zip(self.categorical_starts, self.categorical_ends):
@@ -737,19 +765,10 @@ class MCProbabilisticReparameterizationInputTransform(
                         seed=torch.randint(0, 100000, (1,)).item(),
                     ),
                 )
-            X_int_abs = X_int.abs()
-            # perform exact rounding
-            is_negative = X_int < 0
-            offset = X_int_abs.floor()
-            prob = X_prob[..., : self.integer_indices.shape[0]]
-            rounding_component = (prob >= self.base_samples).to(
-                dtype=X.dtype,
-            )
-            X_abs_rounded = offset + rounding_component
-            X_int_new = (-1) ** is_negative.to(offset) * X_abs_rounded
-            # clamp to bounds
-            X_expanded[..., self.integer_indices] = torch.minimum(
-                torch.maximum(X_int_new, self.integer_bounds[0]), self.integer_bounds[1]
+            # sample from the rounding tuple using the base samples
+            lo, hi, p_hi = self.get_integer_rounding_tuple(X.detach())
+            X_expanded[..., self.integer_indices], _ = _sample_integers(
+                lo=lo, hi=hi, p_hi=p_hi, u=self.base_samples
             )
 
         # sample for categoricals
@@ -1045,19 +1064,15 @@ class AbstractProbabilisticReparameterization(AbstractAcquisitionFunctionWrapper
             unnormalized_X = self.input_transform["unnormalize"](X)
         else:
             unnormalized_X = X.clone()
-        prob = self.input_transform["round"].get_rounding_prob(X=unnormalized_X)
-        discrete_idx = 0
-        for i in self.integer_indices:
-            p = prob[..., discrete_idx]
-            rounding_component = torch.distributions.Bernoulli(probs=p).sample()
-            unnormalized_X[..., i] = unnormalized_X[..., i].floor() + rounding_component
-            discrete_idx += 1
-        if len(self.integer_indices) > 0:
-            unnormalized_X[..., self.integer_indices] = torch.minimum(
-                torch.maximum(
-                    unnormalized_X[..., self.integer_indices], self.integer_bounds[0]
-                ),
-                self.integer_bounds[1],
+        round_tf = self.input_transform["round"]
+        # compute the categorical probabilities before modifying unnormalized_X
+        prob = round_tf.get_rounding_prob(X=unnormalized_X)
+        discrete_idx = self.integer_indices.shape[0]
+        if discrete_idx > 0:
+            # sample from the rounding tuple using fresh uniform samples
+            lo, hi, p_hi = round_tf.get_integer_rounding_law(unnormalized_X.detach())
+            unnormalized_X[..., self.integer_indices], _ = _sample_integers(
+                lo=lo, hi=hi, p_hi=p_hi, u=torch.rand_like(p_hi)
             )
         # this is the starting index for the categoricals in unnormalized_X
         raw_idx = self.cont_indices.shape[0] + discrete_idx
