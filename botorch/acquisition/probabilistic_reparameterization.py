@@ -585,11 +585,18 @@ class AnalyticProbabilisticReparameterizationInputTransform(
                     )
                 )
         # categoricals are in numeric representation
-        all_discrete_options = torch.cartesian_prod(*discrete_options)
+        all_discrete_options = (
+            torch.cartesian_prod(*discrete_options)
+            .reshape(-1, len(discrete_options))
+            .to(one_hot_bounds)
+        )
         # one-hot encode the categoricals
         if categorical_features is not None and len(categorical_features) > 0:
             X_categ = torch.empty(
-                *all_discrete_options.shape[:-1], sum(categorical_features.values())
+                *all_discrete_options.shape[:-1],
+                sum(categorical_features.values()),
+                dtype=one_hot_bounds.dtype,
+                device=one_hot_bounds.device,
             )
             start = 0
             for i, (idx, cardinality) in enumerate(
@@ -597,7 +604,7 @@ class AnalyticProbabilisticReparameterizationInputTransform(
             ):
                 start = idx - categorical_start_idx
                 X_categ[..., start : start + cardinality] = one_hot(
-                    all_discrete_options[..., -len(categorical_features) + i],
+                    all_discrete_options[..., -len(categorical_features) + i].long(),
                     num_classes=cardinality,
                 ).to(X_categ)
             all_discrete_options = torch.cat(
@@ -684,7 +691,7 @@ class AnalyticProbabilisticReparameterizationInputTransform(
             return torch.cat(
                 [X[..., :-n_discrete], all_discrete_options[..., -n_discrete:]], dim=-1
             )
-        return all_discrete_options
+        return all_discrete_options.to(X)
 
 
 class MCProbabilisticReparameterizationInputTransform(

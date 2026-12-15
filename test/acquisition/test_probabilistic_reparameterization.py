@@ -187,7 +187,7 @@ class TestProbabilisticReparameterizationInputTransform(BotorchTestCase):
 
         num_discrete_options = 5 * 3
         expected_all_discrete_options = torch.zeros(
-            (num_discrete_options, sub_bounds.shape[-1])
+            (num_discrete_options, sub_bounds.shape[-1]), **self.tkwargs
         )
         expected_all_discrete_options[:, 1] = torch.repeat_interleave(
             torch.arange(5), 3
@@ -197,6 +197,42 @@ class TestProbabilisticReparameterizationInputTransform(BotorchTestCase):
         self.assertAllClose(
             expected_all_discrete_options, tf_analytic.all_discrete_options
         )
+
+    def test_analytic_probabilistic_reparameterization_transform_fully_discrete(
+        self,
+    ):
+        with self.subTest("single categorical"):
+            bounds = torch.tensor([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]], **self.tkwargs)
+            tf = get_probabilistic_reparameterization_input_transform(
+                one_hot_bounds=bounds, categorical_features={0: 3}, use_analytic=True
+            )
+            X = torch.tensor([[[0.2, 0.7, 0.1]]], **self.tkwargs)
+            expected = torch.eye(3, **self.tkwargs).unsqueeze(-2)
+            self.assertAllClose(tf(X), expected)
+
+        with self.subTest("integers only"):
+            bounds = torch.tensor([[0.0, 0.0], [3.0, 2.0]], **self.tkwargs)
+            tf = get_probabilistic_reparameterization_input_transform(
+                one_hot_bounds=bounds, integer_indices=[0, 1], use_analytic=True
+            )
+            X = torch.tensor([[[0.4, 0.6]]], **self.tkwargs)
+            expected = torch.cartesian_prod(torch.arange(4), torch.arange(3))
+            expected = (expected.to(X) / bounds[1]).unsqueeze(-2)
+            self.assertAllClose(tf(X), expected)
+
+        with self.subTest("integer and categorical"):
+            bounds = torch.tensor([[0.0, 0.0, 0.0], [3.0, 1.0, 1.0]], **self.tkwargs)
+            tf = get_probabilistic_reparameterization_input_transform(
+                one_hot_bounds=bounds,
+                integer_indices=[0],
+                categorical_features={1: 2},
+                use_analytic=True,
+            )
+            X = torch.tensor([[[0.4, 0.3, 0.7]]], **self.tkwargs)
+            expected_int = torch.arange(4, **self.tkwargs).repeat_interleave(2) / 3
+            expected_cat = torch.eye(2, **self.tkwargs).repeat(4, 1)
+            expected = torch.cat([expected_int.unsqueeze(-1), expected_cat], dim=-1)
+            self.assertAllClose(tf(X), expected.unsqueeze(-2))
 
     def test_probabilistic_reparameterization_transform_invalid_forward(self):
         for use_analytic in (True, False):
