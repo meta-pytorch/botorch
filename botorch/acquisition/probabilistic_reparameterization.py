@@ -134,6 +134,13 @@ class _MCProbabilisticReparameterization(Function):
                     tilde_x_samples
                 )
             ctx.rounding_component = rounding_component[..., ctx.discrete_indices]
+            # the score is w.r.t. the unnormalized integers, so the gradient
+            # w.r.t. X is scaled by the Jacobian of the unnormalization
+            jacobian = torch.ones(X.shape[-1], dtype=X.dtype, device=X.device)
+            if integer_indices.shape[0] > 0:
+                lb, ub = input_tf["round"].integer_bounds.to(X)
+                jacobian[integer_indices] = ub - lb
+            ctx.jacobian = jacobian[ctx.discrete_indices]
             ctx.tau = input_tf["round"].tau
             if hasattr(input_tf["round"], "base_samples"):
                 ctx.base_samples = input_tf["round"].base_samples.detach()
@@ -207,7 +214,7 @@ class _MCProbabilisticReparameterization(Function):
                     rounding_component - prob
                 )
 
-            grads = (sample_level / ctx.tau).mean(dim=-3)
+            grads = (sample_level / ctx.tau).mean(dim=-3) * ctx.jacobian
 
             new_grads = (
                 grad_output.view(
