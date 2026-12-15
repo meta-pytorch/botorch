@@ -19,11 +19,14 @@ from botorch.exceptions.errors import OptimizationGradientError, UnsupportedErro
 from botorch.exceptions.warnings import OptimizationWarning
 from botorch.fit import fit_gpytorch_mll
 from botorch.generation.gen import (
+    _get_method_and_reasons_against_fast_path,
     gen_candidates_scipy,
     gen_candidates_torch,
     get_best_candidates,
 )
 from botorch.models import SingleTaskGP
+from botorch.optim.batched_slsqp import fmin_slsqp_batched
+from botorch.optim.parameter_constraints import evaluate_feasibility
 from botorch.utils.testing import BotorchTestCase, MockAcquisitionFunction
 from gpytorch import settings as gpt_settings
 from gpytorch.mlls.exact_marginal_log_likelihood import ExactMarginalLogLikelihood
@@ -331,6 +334,7 @@ class TestGenCandidates(TestBaseCandidateGeneration):
                     upper_bounds=1,
                     nonlinear_inequality_constraints=[(nonlinear_constraint, True)],
                     options={"maxiter": 1},
+                    use_parallel_mode=False,
                 )
             self.assertAllClose(candidates, torch.full_like(candidates, 0.6))
 
@@ -563,6 +567,254 @@ class TestGenCandidates(TestBaseCandidateGeneration):
                 fixed_features=batch_fixed_features,
                 use_parallel_mode=False,
                 options={"max_optimization_problem_aggregation_size": 2},
+            )
+
+
+class _NegSquaredDistance(torch.nn.Module):
+    """An acquisition function with a known maximizer, independent across batches."""
+
+    def __init__(self, target: torch.Tensor):
+        super().__init__()
+        self.target = target
+
+    def forward(self, X: torch.Tensor) -> torch.Tensor:
+        return -((X - self.target) ** 2).sum(dim=(-1, -2))
+
+
+class TestBatchedSLSQP(BotorchTestCase):
+    def setUp(self):
+        super().setUp()
+        self.tkwargs = {"device": self.device, "dtype": torch.double}
+        self.q, self.d, self.b = 2, 3, 5
+        self.target = torch.tensor([[1.0, 1.0, 1.0], [0.5, 0.0, 0.2]], **self.tkwargs)
+        self.acqf = _NegSquaredDistance(self.target)
+        with torch.random.fork_rng():
+            torch.manual_seed(0)
+            self.ics = 0.4 * torch.rand(self.b, self.q, self.d, **self.tkwargs)
+
+    def _gen(self, ics=None, **kwargs):
+        kwargs.setdefault("lower_bounds", 0.0)
+        kwargs.setdefault("upper_bounds", 2.0)
+        return gen_candidates_scipy(
+            initial_conditions=self.ics if ics is None else ics,
+            acquisition_function=self.acqf,
+            **kwargs,
+        )
+
+    def _assert_matches_independent_stacked_runs(self, **kwargs):
+        """The batched path has to give the result of solving each restart alone."""
+        with mock.patch(
+            "botorch.generation.gen.fmin_slsqp_batched",
+            wraps=fmin_slsqp_batched,
+        ) as mock_batched:
+            cands, values = self._gen(**kwargs)
+        mock_batched.assert_called_once()
+        self.assertEqual(cands.shape, self.ics.shape)
+        for i in range(self.b):
+            expected, expected_value = self._gen(
+                ics=self.ics[i : i + 1], use_parallel_mode=False, **kwargs
+            )
+            self.assertAllClose(cands[i : i + 1], expected, atol=1e-4)
+            self.assertAllClose(values[i], expected_value[0], atol=1e-6)
+        return cands
+
+    def test_linear_constraints(self):
+        # x[:, 0] + x[:, 1] <= 1, and x[0, 2] == x[1, 2]
+        cands = self._assert_matches_independent_stacked_runs(
+            inequality_constraints=[
+                (torch.tensor([0, 1]), -torch.ones(2, **self.tkwargs), -1.0)
+            ],
+            equality_constraints=[
+                (torch.tensor([[0, 2], [1, 2]]), torch.tensor([1.0, -1.0]), 0.0)
+            ],
+        )
+        self.assertTrue((cands[..., 0] + cands[..., 1] <= 1 + 1e-6).all())
+        self.assertAllClose(cands[:, 0, 2], cands[:, 1, 2], atol=1e-6)
+
+    def test_nonlinear_constraints(self):
+        def intra(x):  # a point has to be in the ball around 0
+            return 1.5 - (x**2).sum(dim=-1)
+
+        def inter(x):  # first point may not be much larger than second
+            return x[1, 0] + 0.2 - x[0, 0]
+
+        nonlinear_inequality_constraints = [(intra, True), (inter, False)]
+        with warnings.catch_warnings(record=True) as ws:
+            warnings.simplefilter("always", category=OptimizationWarning)
+            cands = self._assert_matches_independent_stacked_runs(
+                nonlinear_inequality_constraints=nonlinear_inequality_constraints,
+                # the unconstrained optimum is infeasible, so the constraints are
+                # active at the solution
+                lower_bounds=-2.0,
+                options={"ftol": 1e-12},
+            )
+        # in particular, no infeasible candidates are reported
+        self.assertFalse(any(issubclass(w.category, OptimizationWarning) for w in ws))
+        self.assertTrue(
+            evaluate_feasibility(
+                X=cands,
+                nonlinear_inequality_constraints=nonlinear_inequality_constraints,
+            ).all()
+        )
+
+    def test_fixed_features(self):
+        fixed_features = {1: 0.3}
+        cands = self._assert_matches_independent_stacked_runs(
+            fixed_features=fixed_features,
+            inequality_constraints=[
+                (torch.tensor([0, 2]), -torch.ones(2, **self.tkwargs), -1.0)
+            ],
+            nonlinear_inequality_constraints=[
+                (lambda x: 1.2 - x[..., 0] ** 2 - x[..., 1] ** 2 - x[..., 2], True)
+            ],
+        )
+        self.assertTrue((cands[..., 1] == 0.3).all())
+        self.assertTrue((cands[..., 0] + cands[..., 2] <= 1 + 1e-6).all())
+        # tensor valued fixed features without a batch dimension are fine
+        self._gen(
+            fixed_features={1: torch.tensor(0.3, **self.tkwargs)},
+            inequality_constraints=[
+                (torch.tensor([0, 2]), -torch.ones(2, **self.tkwargs), -1.0)
+            ],
+        )
+
+    def test_batch_shaped_fixed_features(self):
+        # Fixed features with different values per restart, on a feature that is
+        # not part of the constraints.
+        fixed_values = torch.linspace(0.1, 0.9, self.b, **self.tkwargs)
+        ineq = [(torch.tensor([0, 2]), -torch.ones(2, **self.tkwargs), -1.0)]
+        with mock.patch(
+            "botorch.generation.gen.fmin_slsqp_batched", wraps=fmin_slsqp_batched
+        ) as mock_batched:
+            cands, values = self._gen(
+                fixed_features={1: fixed_values}, inequality_constraints=ineq
+            )
+        mock_batched.assert_called_once()
+        self.assertAllClose(cands[..., 1], fixed_values.unsqueeze(-1).expand(-1, 2))
+        for i in range(self.b):
+            expected, expected_value = self._gen(
+                ics=self.ics[i : i + 1],
+                fixed_features={1: fixed_values[i].item()},
+                inequality_constraints=ineq,
+                use_parallel_mode=False,
+            )
+            self.assertAllClose(cands[i : i + 1], expected, atol=1e-6)
+            self.assertAllClose(values[i], expected_value[0], atol=1e-8)
+
+    def test_dispatch(self):
+        ineq = [(torch.tensor([0, 1]), -torch.ones(2, **self.tkwargs), -1.0)]
+        with mock.patch(
+            "botorch.generation.gen.fmin_slsqp_batched", wraps=fmin_slsqp_batched
+        ) as mock_batched:
+            self._gen(inequality_constraints=ineq)
+            self.assertEqual(mock_batched.call_count, 1)
+            # not for a different method, or if switched off
+            self._gen(inequality_constraints=ineq, use_parallel_mode=False)
+            self._gen()
+            self._gen(options={"method": "L-BFGS-B"})
+            self.assertEqual(mock_batched.call_count, 1)
+
+        for kwargs, reason in (
+            ({"timeout_sec": 10.0}, "timeout_sec"),
+            ({"options": {"eps": 1e-8}}, "are not accepted"),
+            ({"options": {"with_grad": False}}, "with_grad=False"),
+            (
+                {"fixed_features": {1: torch.tensor([0.1] * self.b, **self.tkwargs)}},
+                "fixed_features are batch shaped",
+            ),
+        ):
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(
+                    NotImplementedError,
+                    "Not using the parallel implementation of l-bfgs-b or slsqp"
+                    f".*{reason}",
+                ):
+                    self._gen(
+                        inequality_constraints=ineq, use_parallel_mode=True, **kwargs
+                    )
+
+    def test_get_method_and_reasons_against_fast_path(self):
+        ineq = [(torch.tensor([1, 2]), torch.ones(2), 1.0)]
+        inter_point_eq = [(torch.tensor([[0, 1], [1, 2]]), torch.ones(2), 1.0)]
+        nonlin = [(lambda x: x.sum(), True)]
+
+        def can_use(options=None, **kwargs):
+            """Whether ``gen_candidates_scipy`` would use batched SLSQP."""
+            kwargs = {
+                "timeout_sec": None,
+                "fixed_features": None,
+                "inequality_constraints": ineq,
+                "equality_constraints": None,
+                "nonlinear_inequality_constraints": None,
+                **kwargs,
+            }
+            method, why_not_fast_path = _get_method_and_reasons_against_fast_path(
+                options=options or {}, **kwargs
+            )
+            return method == "SLSQP" and not why_not_fast_path
+
+        self.assertTrue(can_use())
+        self.assertTrue(can_use(options={"maxiter": 5, "ftol": 1e-3}))
+        # ``tol`` is an alias for ``ftol``
+        self.assertTrue(can_use(options={"tol": 1e-8}))
+        self.assertTrue(
+            can_use(
+                options={"method": "SLSQP"},
+                fixed_features={0: 1.0, 1: torch.tensor(2.0)},
+            )
+        )
+        self.assertTrue(can_use(nonlinear_inequality_constraints=nonlin))
+        # SLSQP is only the default with constraints
+        self.assertFalse(can_use(inequality_constraints=None))
+        self.assertTrue(
+            can_use(inequality_constraints=None, options={"method": "SLSQP"})
+        )
+        self.assertFalse(can_use(options={"method": "L-BFGS-B"}))
+        self.assertFalse(can_use(timeout_sec=1.0))
+        self.assertFalse(can_use(options={"maxfun": 5}))
+        self.assertFalse(can_use(options={"with_grad": False}))
+        # batch shaped fixed features are fine, as long as they do not enter the
+        # constraints
+        batch_ff = {0: torch.ones(2)}
+        self.assertTrue(
+            can_use(fixed_features=batch_ff, equality_constraints=inter_point_eq)
+        )
+        for kwargs in (
+            {"inequality_constraints": ineq},
+            {"equality_constraints": inter_point_eq},
+            {"nonlinear_inequality_constraints": nonlin},
+        ):
+            self.assertFalse(
+                can_use(
+                    fixed_features={1: torch.ones(2)},
+                    **{"inequality_constraints": None, **kwargs},
+                )
+            )
+
+    def test_callback_and_failures(self):
+        ineq = [(torch.tensor([0, 1]), -torch.ones(2, **self.tkwargs), -1.0)]
+        callback = mock.Mock()
+        self._gen(inequality_constraints=ineq, options={"callback": callback})
+        self.assertGreater(callback.call_count, 0)
+
+        # an unreachable iteration limit is logged, not warned about
+        with (
+            warnings.catch_warnings(record=True) as ws,
+            self.assertLogs("botorch", level="INFO") as logs,
+        ):
+            warnings.simplefilter("always")
+            self._gen(inequality_constraints=ineq, options={"maxiter": 1})
+        self.assertFalse(any(issubclass(w.category, OptimizationWarning) for w in ws))
+        self.assertTrue(any("iteration limit" in out for out in logs.output))
+
+    def test_infeasible_result_warning(self):
+        # contradicting constraints x_0 >= 1.5 and x_0 <= 0.5
+        with self.assertWarnsRegex(OptimizationWarning, "Optimization failed"):
+            self._gen(
+                inequality_constraints=[
+                    (torch.tensor([0]), torch.ones(1, **self.tkwargs), 1.5),
+                    (torch.tensor([0]), -torch.ones(1, **self.tkwargs), -0.5),
+                ],
             )
 
 

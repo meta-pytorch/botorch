@@ -16,7 +16,11 @@ from dataclasses import dataclass
 import numpy as np
 import numpy.typing as npt
 import torch
-from botorch.exceptions.errors import CandidateGenerationError, UnsupportedError
+from botorch.exceptions.errors import (
+    CandidateGenerationError,
+    OptimizationGradientError,
+    UnsupportedError,
+)
 from botorch.optim.utils import columnwise_clamp, fix_features as apply_fix_features
 from scipy import sparse
 from scipy.optimize import Bounds, LinearConstraint, minimize
@@ -753,6 +757,125 @@ def make_scipy_nonlinear_inequality_constraints(
             shapeX=shapeX,
         )
     return scipy_nonlinear_inequality_constraints
+
+
+def make_batched_linear_constraints(
+    q: int,
+    d: int,
+    inequality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
+    equality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
+) -> list[dict]:
+    r"""Generate batched linear constraints for ``fmin_slsqp_batched``.
+
+    The constraints of a single restart (a ``q x d`` block) are the same for all
+    restarts. They are evaluated for many restarts at once with a matrix product.
+
+    Args:
+        q: The number of points per restart.
+        d: The number of (unfixed) features.
+        inequality_constraints: See ``make_scipy_linear_constraints``.
+        equality_constraints: See ``make_scipy_linear_constraints``.
+
+    Returns:
+        A list of at most two dictionaries with keys ``"type"`` (``"ineq"`` or
+        ``"eq"``) and ``"fun"``. ``fun`` maps an array of shape ``k x (q*d)`` to
+        the tuple (values ``k x m``, Jacobians ``k x m x (q*d)``).
+    """
+    result = []
+    for lc in make_scipy_linear_constraints(
+        shapeX=torch.Size([1, q, d]),
+        inequality_constraints=inequality_constraints,
+        equality_constraints=equality_constraints,
+    ):
+        A = lc.A.toarray() if sparse.issparse(lc.A) else np.asarray(lc.A)
+        lb = np.broadcast_to(np.asarray(lc.lb, dtype=float), (A.shape[0],))
+        ub = np.broadcast_to(np.asarray(lc.ub, dtype=float), (A.shape[0],))
+        is_eq = lb == ub
+        # constraints are of the form ``lb <= A x <= ub``, we express them as
+        # ``c(x) >= 0`` (or ``c(x) == 0``).
+        parts = [
+            ("eq", A[is_eq], lb[is_eq]),
+            ("ineq", A[~is_eq & np.isfinite(lb)], lb[~is_eq & np.isfinite(lb)]),
+            ("ineq", -A[~is_eq & np.isfinite(ub)], -ub[~is_eq & np.isfinite(ub)]),
+        ]
+        for type_, A_, rhs in parts:
+            if A_.shape[0] == 0:
+                continue
+
+            def fun(X: np.ndarray, A_=A_, rhs=rhs) -> tuple[np.ndarray, np.ndarray]:
+                return X @ A_.T - rhs, np.broadcast_to(A_, (len(X), *A_.shape))
+
+            result.append({"type": type_, "fun": fun})
+    return result
+
+
+def make_batched_nonlinear_inequality_constraints(
+    nonlinear_inequality_constraints: list[tuple[Callable, bool]],
+    q: int,
+    d: int,
+    device: torch.device | None = None,
+    dtype: torch.dtype | None = None,
+) -> list[dict]:
+    r"""Generate batched nonlinear inequality constraints for ``fmin_slsqp_batched``.
+
+    In contrast to ``make_scipy_nonlinear_inequality_constraints``, the values and
+    Jacobians are computed for all (live) restarts in one call, with a single
+    backward pass. The callables keep the interface described there, i.e., they
+    act on a single point (``d``) for an intra-point and on a single restart
+    (``q x d``) for an inter-point constraint, they do not need to support batches.
+
+    Args:
+        nonlinear_inequality_constraints: A list of tuples ``(callable,
+            is_intrapoint)``, see ``make_scipy_nonlinear_inequality_constraints``.
+        q: The number of points per restart.
+        d: The number of features seen by the callables.
+        device: The device on which to evaluate the callables.
+        dtype: The dtype with which to evaluate the callables.
+
+    Returns:
+        A list of dictionaries with keys ``"type"`` (always ``"ineq"``) and
+        ``"fun"``. ``fun`` maps an array of shape ``k x (q*d)`` to the tuple
+        (values ``k x m``, Jacobians ``k x m x (q*d)``), where ``m`` is ``q`` for
+        an intra-point constraint and 1 for an inter-point constraint.
+    """
+    result = []
+    for nlc, is_intrapoint in nonlinear_inequality_constraints:
+
+        def fun(
+            x: np.ndarray, nlc=nlc, is_intrapoint=is_intrapoint
+        ) -> tuple[np.ndarray, np.ndarray]:
+            k = len(x)
+            X = (
+                torch.from_numpy(np.ascontiguousarray(x))
+                .to(device=device, dtype=dtype)
+                .view(k, q, d)
+                .requires_grad_(True)
+            )
+            # each constraint value only depends on its own point (restart),
+            # thus the gradient of the sum is the stack of the gradients.
+            if is_intrapoint:
+                vals = [nlc(x_) for X_ in X for x_ in X_]
+            else:
+                vals = [nlc(X_) for X_ in X]
+            vals = torch.stack([torch.as_tensor(v).reshape(()) for v in vals])
+            vals = vals.reshape(k, q if is_intrapoint else 1)
+            grad = _arrayify(torch.autograd.grad(vals.sum(), X)[0]).reshape(k, q, d)
+            if np.isnan(grad).any():
+                raise OptimizationGradientError(
+                    "The gradient of a nonlinear constraint contains NaN.",
+                    current_x=x,
+                )
+            if is_intrapoint:
+                # point j only appears in the j-th constraint
+                jac = np.zeros((k, q, q, d))
+                jac[:, np.arange(q), np.arange(q)] = grad
+                jac = jac.reshape(k, q, q * d)
+            else:
+                jac = grad.reshape(k, 1, q * d)
+            return _arrayify(vals.detach()), jac
+
+        result.append({"type": "ineq", "fun": fun})
+    return result
 
 
 def evaluate_feasibility(

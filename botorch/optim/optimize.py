@@ -27,7 +27,11 @@ from botorch.acquisition.multi_objective.hypervolume_knowledge_gradient import (
 from botorch.exceptions import InputDataError, UnsupportedError
 from botorch.exceptions.errors import CandidateGenerationError
 from botorch.exceptions.warnings import OptimizationWarning
-from botorch.generation.gen import gen_candidates_scipy, TGenCandidates
+from botorch.generation.gen import (
+    _get_method_and_reasons_against_fast_path,
+    gen_candidates_scipy,
+    TGenCandidates,
+)
 from botorch.logging import logger
 from botorch.optim.initializers import (
     gen_batch_initial_conditions,
@@ -397,13 +401,24 @@ def _optimize_acqf_batch(
         generated_initial_conditions=generated_initial_conditions,
     )
 
+    # Nonlinear constraints can only be optimized for multiple restarts at once
+    # with the batched SLSQP implementation of ``gen_candidates_scipy`` (its "fast
+    # path"), otherwise ``batch_limit`` has to be 1.
+    supports_batching = not opt_inputs.nonlinear_inequality_constraints
+    if not supports_batching and opt_inputs.gen_candidates is gen_candidates_scipy:
+        _, why_not_fast_path = _get_method_and_reasons_against_fast_path(
+            options={k: v for k, v in options.items() if k not in INIT_OPTION_KEYS},
+            timeout_sec=opt_inputs.timeout_sec,
+            fixed_features=opt_inputs.fixed_features,
+            inequality_constraints=opt_inputs.inequality_constraints,
+            equality_constraints=opt_inputs.equality_constraints,
+            nonlinear_inequality_constraints=(
+                opt_inputs.nonlinear_inequality_constraints
+            ),
+        )
+        supports_batching = not why_not_fast_path
     batch_limit: int = options.get(
-        "batch_limit",
-        (
-            opt_inputs.num_restarts
-            if not opt_inputs.nonlinear_inequality_constraints
-            else 1
-        ),
+        "batch_limit", opt_inputs.num_restarts if supports_batching else 1
     )
 
     gen_kwargs = {}
@@ -711,9 +726,12 @@ def optimize_acqf(
             constraints, see the docstring of the ``inequality_constraints`` argument to
             ``optimize_acqf()``. The constraints will later be passed to the scipy
             solver. You need to pass in ``batch_initial_conditions`` in this case.
-            Using non-linear inequality constraints also requires that ``batch_limit``
-            is set to 1, which will be done automatically if not specified in
-            ``options``.
+            All restarts are optimized at once with the batched SLSQP
+            implementation of ``gen_candidates_scipy`` if possible (see
+            ``botorch.generation.gen.get_reasons_against_fast_path``). Otherwise,
+            e.g. with a ``timeout_sec`` or batch-shaped ``fixed_features``,
+            ``batch_limit`` has to be 1, which will be done automatically if not
+            specified in ``options``.
         fixed_features: A map ``{feature_index: value}`` for features that
             should be fixed to a particular value during generation. The value
             can be a float, in which case the feature is fixed across the
@@ -1056,9 +1074,12 @@ def optimize_acqf_list(
             constraints, see the docstring of the ``inequality_constraints`` argument to
             ``optimize_acqf()``. The constraints will later be passed to the scipy
             solver. You need to pass in ``batch_initial_conditions`` in this case.
-            Using non-linear inequality constraints also requires that ``batch_limit``
-            is set to 1, which will be done automatically if not specified in
-            ``options``.
+            All restarts are optimized at once with the batched SLSQP
+            implementation of ``gen_candidates_scipy`` if possible (see
+            ``botorch.generation.gen.get_reasons_against_fast_path``). Otherwise,
+            e.g. with a ``timeout_sec`` or batch-shaped ``fixed_features``,
+            ``batch_limit`` has to be 1, which will be done automatically if not
+            specified in ``options``.
         fixed_features: A map ``{feature_index: value}`` for features that should
             be fixed to a particular value during generation.
         fixed_features_list: A list of maps ``{feature_index: value}``. The i-th
