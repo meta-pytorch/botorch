@@ -32,6 +32,7 @@ from botorch.acquisition.multi_objective.hypervolume_knowledge_gradient import (
 from botorch.acquisition.multi_objective.monte_carlo import (
     qNoisyExpectedHypervolumeImprovement,
 )
+from botorch.acquisition.penalized import L1Penalty, PenalizedAcquisitionFunction
 from botorch.exceptions import BadInitialCandidatesWarning, SamplingWarning
 from botorch.exceptions.errors import BotorchTensorDimensionError, UnsupportedError
 from botorch.exceptions.warnings import BotorchWarning
@@ -123,6 +124,28 @@ class TestIsNonnegative(BotorchTestCase):
             self.assertEqual(cargs[1], nonneg_afs)
         acq_func = analytic.UpperConfidenceBound(model=mm, beta=2.0)
         self.assertFalse(is_nonnegative(acq_function=acq_func))
+
+    def test_wrappers_is_nonnegative(self):
+        mm = MockModel(
+            MockPosterior(
+                mean=torch.rand(1, 1, device=self.device),
+                variance=torch.ones(1, 1, device=self.device),
+            )
+        )
+        acq_func = analytic.ExpectedImprovement(model=mm, best_f=-1.0)
+        fixed_feature_af = FixedFeatureAcquisitionFunction(
+            acq_function=acq_func,
+            d=1,
+            columns=[0],
+            values=[0.5],
+        )
+        self.assertTrue(is_nonnegative(acq_function=fixed_feature_af))
+        penalized_af = PenalizedAcquisitionFunction(
+            raw_acqf=acq_func,
+            penalty_func=L1Penalty(torch.ones(1, 1)),
+            regularization_parameter=0.1,
+        )
+        self.assertFalse(is_nonnegative(acq_function=penalized_af))
 
 
 class TestInitializeQBatch(BotorchTestCase):
