@@ -718,6 +718,12 @@ class TestProbabilisticReparameterization(BotorchTestCase):
         self.assertIsNotNone(pr_acqf.one_hot_to_numeric)
         self.assertAllClose(pr_acqf.one_hot_to_numeric(X), X_oh2n)
 
+        # check that pending points are also converted to numeric representation
+        pr_acqf.set_X_pending(X)
+        self.assertAllClose(pr_acqf.acq_func.X_pending, X_oh2n)
+        pr_acqf.set_X_pending(None)
+        self.assertIsNone(pr_acqf.acq_func.X_pending)
+
     def test_probabilistic_reparameterization_gradients(self):
         class _DeterministicAcquisitionFunction(AcquisitionFunction):
             r"""A simple deterministic acquisition function, for checking gradients."""

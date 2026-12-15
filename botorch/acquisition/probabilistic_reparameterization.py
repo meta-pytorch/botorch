@@ -1079,6 +1079,19 @@ class AbstractProbabilisticReparameterization(AbstractAcquisitionFunctionWrapper
             torch.zeros(1, dtype=one_hot_bounds.dtype, device=one_hot_bounds.device),
         )
 
+    def set_X_pending(self, X_pending: Tensor | None) -> None:
+        r"""Sets the ``X_pending`` of the base acquisition function.
+
+        Args:
+            X_pending: A ``n x d``-dim tensor of pending points, with categoricals
+                in one-hot representation. If ``apply_numeric`` is True, the
+                categoricals are converted to numeric representation before being
+                set on the base acquisition function.
+        """
+        if X_pending is not None and self.one_hot_to_numeric is not None:
+            X_pending = self.one_hot_to_numeric(X_pending)
+        self.acq_func.set_X_pending(X_pending)
+
     def sample_candidates(self, X: Tensor) -> Tensor:
         r"""Sample discrete candidates from the distribution parameterized by X.
 
