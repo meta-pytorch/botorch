@@ -27,7 +27,7 @@ from botorch.test_functions.synthetic import Ackley, AckleyMixed
 from botorch.utils.sampling import draw_sobol_samples
 from botorch.utils.test_helpers import get_model
 from botorch.utils.testing import BotorchTestCase, MockModel, MockPosterior
-from botorch.utils.transforms import unnormalize
+from botorch.utils.transforms import normalize, unnormalize
 
 
 def get_categorical_features_dict(feature_to_num_categories: dict[int, int]):
@@ -989,3 +989,37 @@ class TestProbabilisticReparameterization(BotorchTestCase):
         # the candidate through an (un)normalization transform. Either the logic
         # in the method needs to change, or this test needs to change.
         self.assertTrue(torch.all(int_within_range))
+
+    def test_probabilistic_reparameterization_integer_rounding_consistent(self):
+        # all methods should assign the same probability to integers when rounding.
+        torch.manual_seed(0)
+        bounds = torch.tensor([[0.0, 1.0, -2.0], [1.0, 3.0, 0.0]], **self.tkwargs)
+        integer_indices = [1, 2]
+        # x[1] is at the upper bound; test rounding when clamping
+        # x[2] is negative
+        X_raw = torch.tensor([[0.5, 3.0, -1.1]], **self.tkwargs)
+        X = normalize(X_raw, bounds=bounds)
+        num_samples = 4096
+        mm = MockModel(MockPosterior(samples=torch.rand(1, 1)))
+        pr_kwargs = dict(
+            acq_function=qLogExpectedImprovement(model=mm, best_f=0.0),
+            one_hot_bounds=bounds,
+            integer_indices=integer_indices,
+        )
+        pr_analytic = AnalyticProbabilisticReparameterization(**pr_kwargs)
+        pr_mc = MCProbabilisticReparameterization(**pr_kwargs, mc_samples=num_samples)
+
+        round_tf = pr_analytic.input_transform["round"]
+        options = round_tf.all_discrete_options[:, integer_indices]
+        probs = round_tf.get_probs(X_raw).flatten()
+
+        def get_frequencies(X_samples: torch.Tensor) -> torch.Tensor:
+            X_int = unnormalize(X_samples, bounds=bounds)[..., integer_indices]
+            X_int = X_int.round().reshape(-1, 1, len(integer_indices))
+            return (X_int == options).all(dim=-1).double().mean(dim=0)
+
+        mc_samples = pr_mc.input_transform(X.unsqueeze(-3))
+        self.assertAllClose(get_frequencies(mc_samples), probs, atol=0.02)
+
+        candidates = pr_mc.sample_candidates(X.expand(num_samples, -1))
+        self.assertAllClose(get_frequencies(candidates), probs, atol=0.02)
