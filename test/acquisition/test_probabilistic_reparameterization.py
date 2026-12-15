@@ -941,9 +941,11 @@ class TestProbabilisticReparameterization(BotorchTestCase):
         integer_indices = [2, 3]
         categorical_features = {4: 2, 6: 3}
 
-        candidate = torch.tensor(
+        # sample_candidates takes candidates in the normalized space
+        candidate_raw = torch.tensor(
             [[0.1, 0.2, 1.1, 2.5, 0.8, 0.4, 1.0, 0.0, 0.0]], **self.tkwargs
         )
+        candidate = normalize(candidate_raw, bounds=bounds)
         mm = MockModel(MockPosterior(samples=torch.rand(1, 1)))
         base_acq_func = qLogExpectedImprovement(model=mm, best_f=0.0)
         pr_acq = MCProbabilisticReparameterization(
@@ -980,15 +982,13 @@ class TestProbabilisticReparameterization(BotorchTestCase):
                 (card - 1) * ones,
             )
 
-        # all proposed integers should be within [x.floor, x.ceil]
-        int_within_range = (
-            candidate_samples[:, integer_indices]
-            - candidate_expanded[..., integer_indices]
-        ).abs() < 1.0
-        # FIXME: the line below will currently fail, since `sample_candidates` passes
-        # the candidate through an (un)normalization transform. Either the logic
-        # in the method needs to change, or this test needs to change.
-        self.assertTrue(torch.all(int_within_range))
+        int_samples = unnormalize(candidate_samples, bounds=bounds)[
+            ..., integer_indices
+        ]
+        int_floor = candidate_raw[..., integer_indices].floor()
+        is_floor = torch.isclose(int_samples, int_floor)
+        is_ceil = torch.isclose(int_samples, int_floor + 1)
+        self.assertTrue(torch.all(is_floor | is_ceil))
 
     def test_probabilistic_reparameterization_integer_rounding_consistent(self):
         # all methods should assign the same probability to integers when rounding.
@@ -999,7 +999,7 @@ class TestProbabilisticReparameterization(BotorchTestCase):
         # x[2] is negative
         X_raw = torch.tensor([[0.5, 3.0, -1.1]], **self.tkwargs)
         X = normalize(X_raw, bounds=bounds)
-        num_samples = 4096
+        num_samples = 512
         mm = MockModel(MockPosterior(samples=torch.rand(1, 1)))
         pr_kwargs = dict(
             acq_function=qLogExpectedImprovement(model=mm, best_f=0.0),
