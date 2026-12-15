@@ -152,6 +152,17 @@ class TestProbabilisticReparameterizationInputTransform(BotorchTestCase):
                     **(transform_params | {"tau": invalid_tau}),
                 )
 
+        # integer upper bounds must be greater than lower bounds
+        fixed_int_bounds = bounds.clone()
+        fixed_int_bounds[1, 3] = fixed_int_bounds[0, 3]
+        with self.assertRaisesRegex(ValueError, "FixedFeatureAcquisitionFunction"):
+            pr_transform_cls(
+                one_hot_bounds=fixed_int_bounds,
+                integer_indices=integer_indices,
+                categorical_features=categorical_features,
+                **transform_params,
+            )
+
         # correct construction passes without raising errors
         pr_transform_cls(
             one_hot_bounds=bounds,
@@ -671,7 +682,7 @@ class TestProbabilisticReparameterization(BotorchTestCase):
         self.assertIsNotNone(pr_acqf.one_hot_to_numeric)
         self.assertAllClose(pr_acqf.one_hot_to_numeric(X), X_oh2n)
 
-    def test_probabilistic_reparameterization_gradients_match(self):
+    def test_probabilistic_reparameterization_gradients(self):
         class _DeterministicAcquisitionFunction(AcquisitionFunction):
             r"""A simple deterministic acquisition function, for checking gradients."""
 
@@ -681,30 +692,54 @@ class TestProbabilisticReparameterization(BotorchTestCase):
             def forward(self, X: torch.Tensor) -> torch.Tensor:
                 return (-((X[..., 0] - 0.3) ** 2) + 3.0 * X[..., 1]).sum(dim=-1)
 
-        X = torch.tensor([[[0.5, 0.43]]], **self.tkwargs)
-        for int_ub in (1.0, 10.0):
-            with self.subTest(int_ub=int_ub):
-                torch.manual_seed(0)
-                bounds = torch.tensor([[0.0, 0.0], [1.0, int_ub]], **self.tkwargs)
-                pr_acqf_params = dict(
-                    acq_function=_DeterministicAcquisitionFunction(),
-                    one_hot_bounds=bounds,
-                    integer_indices=[1],
-                    batch_limit=None,
-                    tau=0.1,
-                )
-                pr_analytic = AnalyticProbabilisticReparameterization(**pr_acqf_params)
-                pr_mc = MCProbabilisticReparameterization(
-                    **pr_acqf_params, mc_samples=1024, use_ma_baseline=False
-                )
+        class _ConstantAcquisitionFunction(AcquisitionFunction):
+            r"""A constant acquisition function, which has zero gradient."""
 
-                X_analytic = X.clone().requires_grad_(True)
-                X_mc = X.clone().requires_grad_(True)
-                grad_analytic = torch.autograd.grad(
-                    pr_analytic(X_analytic).sum(), X_analytic
-                )[0]
-                grad_mc = torch.autograd.grad(pr_mc(X_mc).sum(), X_mc)[0]
-                self.assertAllClose(grad_mc, grad_analytic, rtol=0.1)
+            def __init__(self) -> None:
+                super().__init__(model=None)
+
+            def forward(self, X: torch.Tensor) -> torch.Tensor:
+                # X - X keeps the output in the autograd graph
+                return (X - X).sum(dim=(-2, -1)) + 1.0
+
+        torch.manual_seed(0)
+        bounds = torch.tensor([[0.0, 0.0], [1.0, 3.0]], **self.tkwargs)
+        pr_acqf_params = dict(
+            one_hot_bounds=bounds,
+            integer_indices=[1],
+            batch_limit=None,
+            tau=0.1,
+        )
+        mc_params = dict(mc_samples=1024, use_ma_baseline=False)
+
+        def _grad(pr_acqf: AcquisitionFunction, X: torch.Tensor) -> torch.Tensor:
+            X = X.clone().requires_grad_(True)
+            return torch.autograd.grad(pr_acqf(X).sum(), X)[0]
+
+        with self.subTest("gradients match"):
+            acqf = _DeterministicAcquisitionFunction()
+            pr_analytic = AnalyticProbabilisticReparameterization(
+                acq_function=acqf, **pr_acqf_params
+            )
+            pr_mc = MCProbabilisticReparameterization(
+                acq_function=acqf, **pr_acqf_params, **mc_params
+            )
+            X = torch.tensor([[[0.5, 0.43]]], **self.tkwargs)
+            self.assertAllClose(_grad(pr_mc, X), _grad(pr_analytic, X), rtol=0.1)
+
+        X = torch.tensor([[[0.5, 1.0]]], **self.tkwargs)
+        for pr_cls, pr_cls_params in (
+            (AnalyticProbabilisticReparameterization, {}),
+            (MCProbabilisticReparameterization, mc_params),
+        ):
+            with self.subTest("gradient at upper bound", pr_cls=pr_cls.__name__):
+                pr_acqf = pr_cls(
+                    acq_function=_ConstantAcquisitionFunction(),
+                    **pr_acqf_params,
+                    **pr_cls_params,
+                )
+                grad = _grad(pr_acqf, X)
+                self.assertAllClose(grad, torch.zeros_like(grad), atol=5e-2)
 
     def test_probabilistic_reparameterization_optim(self):
         for base_acq_func_cls in (qLogExpectedImprovement, LogExpectedImprovement):
@@ -809,9 +844,20 @@ class TestProbabilisticReparameterization(BotorchTestCase):
         self.assertTrue(candidate_mc.shape == (1, f.dim))
 
         self.assertAllClose(candidate_analytic, candidate_exhaustive, rtol=0.1)
-        self.assertAllClose(acq_values_analytic, acq_values_exhaustive, rtol=0.1)
         self.assertAllClose(candidate_mc, candidate_exhaustive, rtol=0.1)
-        self.assertAllClose(acq_values_mc, acq_values_exhaustive, rtol=0.1)
+
+        # PR values are smoothed over neighbouring integers, so instead compare
+        # the base acquisition function at the rounded candidates
+        for candidate in (candidate_analytic, candidate_mc):
+            candidate_rounded = candidate.clone()
+            candidate_rounded[..., f.discrete_inds] = candidate[
+                ..., f.discrete_inds
+            ].round()
+            self.assertAllClose(
+                base_acq_func(candidate_rounded).squeeze(-1),
+                acq_values_exhaustive,
+                rtol=0.1,
+            )
 
     def _test_probabilistic_reparameterization_optim_categorical_mixed(
         self,

@@ -322,6 +322,13 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
                     f"{self.__class__.__name__} requires that integer_indices are "
                     f"sorted in ascending order (got {integer_indices})."
                 )
+            integer_bounds = one_hot_bounds[:, integer_indices]
+            if (integer_bounds[1] <= integer_bounds[0]).any():
+                raise ValueError(
+                    f"{self.__class__.__name__} requires that the upper bound of "
+                    "each integer parameter is greater than its lower bound. Use "
+                    "`FixedFeatureAcquisitionFunction` to fix integer parameters."
+                )
             error_msg = (
                 f"{self.__class__.__name__} requires that the integer "
                 "parameters are to the right of continuous parameters, and the "
@@ -409,12 +416,11 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
             An ``_IntegerRounding`` tuple.
         """
         X_int = X[..., self.integer_indices]
-        lo = X_int.floor()
-        p_hi = torch.sigmoid((X_int - lo - 0.5) / self.tau)
         lb, ub = self.integer_bounds.to(X_int)
-        return _IntegerRounding(
-            lo=lo.clamp(lb, ub), hi=(lo + 1).clamp(lb, ub), p_hi=p_hi
-        )
+        # clamp `lo` to `ub - 1` so that `hi == lo + 1` always
+        lo = X_int.floor().clamp(lb, ub - 1)
+        p_hi = torch.sigmoid((X_int - lo - 0.5) / self.tau)
+        return _IntegerRounding(lo=lo, hi=lo + 1, p_hi=p_hi)
 
     def get_rounding_prob(self, X: Tensor) -> Tensor:
         r"""Compute dimension-wise probability of rounding up elements of X.
