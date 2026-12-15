@@ -40,6 +40,14 @@ class AbstractAcquisitionFunctionWrapper(AcquisitionFunction, ABC):
                 "does not have an `X_pending` attribute."
             )
 
+    @X_pending.setter
+    def X_pending(self, X_pending: Tensor | None) -> None:
+        r"""Sets the ``X_pending`` of the base acquisition function.
+
+        See ``set_X_pending`` for details.
+        """
+        self.set_X_pending(X_pending)
+
     def set_X_pending(self, X_pending: Tensor | None) -> None:
         r"""Sets the ``X_pending`` of the base acquisition function."""
         self.acq_func.set_X_pending(X_pending)

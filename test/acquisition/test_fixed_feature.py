@@ -93,6 +93,11 @@ class TestFixedFeatureAcquisitionFunction(BotorchTestCase):
             # test setting to None
             qEI_ff.set_X_pending(None)
             self.assertIsNone(qEI_ff.X_pending)
+            # test setting by direct assignment
+            qEI_ff.X_pending = X_pending[..., :-1]
+            self.assertAllClose(qEI.X_pending, X_pending)
+            qEI_ff.X_pending = None
+            self.assertIsNone(qEI_ff.X_pending)
 
         # test gradient
         test_X = torch.rand(1, 3, device=self.device, requires_grad=True)
