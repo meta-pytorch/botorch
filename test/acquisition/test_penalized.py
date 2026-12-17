@@ -224,6 +224,9 @@ class TestPenalizedAcquisitionFunction(BotorchTestCase):
             acqf = PenalizedAcquisitionFunction(
                 raw_acqf=raw_acqf, penalty_func=penalty, regularization_parameter=lmbda
             )
+            self.assertIs(acqf.model, mock_model)
+            self.assertIs(acqf.acq_func, raw_acqf)
+            self.assertIs(acqf.raw_acqf, raw_acqf)
 
             sample_point = torch.tensor([[1.0, 2.0, 3.0]], **tkwargs)
             raw_value = raw_acqf(sample_point)

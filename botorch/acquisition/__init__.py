@@ -96,6 +96,10 @@ if TYPE_CHECKING:
     from botorch.acquisition.prior_guided import (  # noqa: F401
         PriorGuidedAcquisitionFunction,
     )
+    from botorch.acquisition.probabilistic_reparameterization import (  # noqa: F401
+        AnalyticProbabilisticReparameterization,
+        MCProbabilisticReparameterization,
+    )
     from botorch.acquisition.proximal import ProximalAcquisitionFunction  # noqa: F401
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
@@ -194,6 +198,14 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "PriorGuidedAcquisitionFunction": (
         ".prior_guided",
         "PriorGuidedAcquisitionFunction",
+    ),
+    "AnalyticProbabilisticReparameterization": (
+        ".probabilistic_reparameterization",
+        "AnalyticProbabilisticReparameterization",
+    ),
+    "MCProbabilisticReparameterization": (
+        ".probabilistic_reparameterization",
+        "MCProbabilisticReparameterization",
     ),
     "ProximalAcquisitionFunction": (".proximal", "ProximalAcquisitionFunction"),
 }

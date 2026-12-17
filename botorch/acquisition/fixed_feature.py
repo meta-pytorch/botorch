@@ -16,8 +16,8 @@ from numbers import Number
 
 import torch
 from botorch.acquisition.acquisition import AcquisitionFunction
+from botorch.acquisition.wrapper import AbstractAcquisitionFunctionWrapper
 from torch import Tensor
-from torch.nn import Module
 
 
 def get_dtype_of_sequence(values: Sequence[Tensor | float]) -> torch.dtype:
@@ -49,7 +49,7 @@ def get_device_of_sequence(values: Sequence[Tensor | float]) -> torch.device:
     return torch.device("cuda") if any_cuda else torch.device("cpu")
 
 
-class FixedFeatureAcquisitionFunction(AcquisitionFunction):
+class FixedFeatureAcquisitionFunction(AbstractAcquisitionFunctionWrapper):
     """A wrapper around AcquisitionFunctions to fix a subset of features.
 
     Example:
@@ -85,8 +85,7 @@ class FixedFeatureAcquisitionFunction(AcquisitionFunction):
                 combination of ``Tensor``s and numbers which can be broadcasted
                 to form a tensor with trailing dimension size of ``d_f``.
         """
-        Module.__init__(self)
-        self.acq_func = acq_function
+        AbstractAcquisitionFunctionWrapper.__init__(self, acq_function=acq_function)
         self.d = d
 
         if isinstance(values, Tensor):
@@ -155,24 +154,19 @@ class FixedFeatureAcquisitionFunction(AcquisitionFunction):
         X_full = self._construct_X_full(X)
         return self.acq_func(X_full)
 
-    @property
-    def X_pending(self):
-        r"""Return the ``X_pending`` of the base acquisition function."""
-        try:
-            return self.acq_func.X_pending
-        except (ValueError, AttributeError):
-            raise ValueError(
-                f"Base acquisition function {type(self.acq_func).__name__} "
-                "does not have an `X_pending` attribute."
-            )
+    def set_X_pending(self, X_pending: Tensor | None) -> None:
+        r"""Sets the ``X_pending`` of the base acquisition function.
 
-    @X_pending.setter
-    def X_pending(self, X_pending: Tensor | None):
-        r"""Sets the ``X_pending`` of the base acquisition function."""
+        Args:
+            X_pending: A ``n x d'``-dim tensor of pending points, excluding the
+                fixed features. These are expanded to the full ``d``-dim input
+                space before being set on the base acquisition function.
+        """
         if X_pending is not None:
-            self.acq_func.X_pending = self._construct_X_full(X_pending)
+            full_X_pending = self._construct_X_full(X_pending)
         else:
-            self.acq_func.X_pending = X_pending
+            full_X_pending = None
+        self.acq_func.set_X_pending(full_X_pending)
 
     def _construct_X_full(self, X: Tensor) -> Tensor:
         r"""Constructs the full input for the base acquisition function.
