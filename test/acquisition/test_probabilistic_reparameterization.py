@@ -1,5 +1,6 @@
 import itertools
 from typing import Any
+from unittest import mock
 
 import torch
 from botorch.acquisition import (
@@ -123,6 +124,15 @@ class TestProbabilisticReparameterizationInputTransform(BotorchTestCase):
             pr_transform_cls(
                 one_hot_bounds=bounds,
                 integer_indices=[1, 2],
+                categorical_features=categorical_features,
+                **transform_params,
+            )
+
+        # integer indices must be contiguous
+        with self.assertRaisesRegex(ValueError, "integer"):
+            pr_transform_cls(
+                one_hot_bounds=bounds,
+                integer_indices=[1, 3],
                 categorical_features=categorical_features,
                 **transform_params,
             )
@@ -572,6 +582,34 @@ class TestProbabilisticReparameterization(BotorchTestCase):
         self.assertAllClose(pr_acqf.acq_func.X_pending, X_oh2n)
         pr_acqf.set_X_pending(None)
         self.assertIsNone(pr_acqf.acq_func.X_pending)
+
+    def test_probabilistic_reparameterization_apply_numeric(self):
+        bounds = torch.zeros(2, 5, **self.tkwargs)
+        bounds[1] = 1.0
+        categorical_features = {0: 3, 3: 2}
+        X = torch.tensor([[[0.0, 1.0, 0.0, 1.0, 0.0]]], **self.tkwargs)
+        for pr_cls, num_samples in (
+            (AnalyticProbabilisticReparameterization, 3 * 2),
+            (MCProbabilisticReparameterization, 128),
+        ):
+            with self.subTest(pr_cls=pr_cls.__name__):
+                base_shape = torch.Size([1, num_samples, 1, 1])
+                samples = torch.tensor(1.0, **self.tkwargs)
+                mm = MockModel(MockPosterior(samples=samples, base_shape=base_shape))
+                pr_acqf = pr_cls(
+                    acq_function=qLogExpectedImprovement(model=mm, best_f=0.0),
+                    one_hot_bounds=bounds,
+                    categorical_features=categorical_features,
+                    batch_limit=None,
+                    apply_numeric=True,
+                )
+                with mock.patch.object(
+                    mm, "posterior", wraps=mm.posterior
+                ) as mock_posterior:
+                    pr_acqf(X)
+                # the model receives numeric representation
+                X_model = mock_posterior.call_args.kwargs["X"]
+                self.assertEqual(X_model.shape[-1], len(categorical_features))
 
     def test_probabilistic_reparameterization_gradients(self):
         class _DeterministicAcquisitionFunction(AcquisitionFunction):

@@ -231,7 +231,20 @@ class _MCProbabilisticReparameterization(Function):
                 None,
                 None,
             )
-        return None, None, None, None, None, None, None, None, None, None, None, None
+        return (  # pragma: no cover
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
 
 
 class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC):
