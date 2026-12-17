@@ -56,7 +56,7 @@ def _sample_integers(rounding: _IntegerRounding, u: Tensor) -> tuple[Tensor, Ten
 
 
 class _MCProbabilisticReparameterization(Function):
-    r"""Evaluate the acquisition function via probabistic reparameterization.
+    r"""Evaluate the acquisition function via probabilistic reparameterization.
 
     This uses a score function gradient estimator. See [Daulton2022bopr]_ for details.
     """
@@ -263,8 +263,6 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
         transform_on_train: bool = False,
         transform_on_eval: bool = True,
         transform_on_fantasize: bool = True,
-        mc_samples: int = 128,
-        resample: bool = False,
         tau: float = 0.1,
     ) -> None:
         r"""Initialize transform.
@@ -283,9 +281,6 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
                 transform in eval() mode. Default: True.
             transform_on_fantasize: A boolean indicating whether to apply the
                 transform when called from within a ``fantasize`` call. Default: True.
-            mc_samples: The number of MC samples.
-            resample: A boolean indicating whether to resample base samples
-                at each forward pass.
             tau: The temperature parameter. Must be positive.
         """
         super().__init__()
@@ -519,9 +514,6 @@ class AnalyticProbabilisticReparameterizationInputTransform(
                 transform in eval() mode. Default: True.
             transform_on_fantasize: A boolean indicating whether to apply the
                 transform when called from within a ``fantasize`` call. Default: True.
-            mc_samples: The number of MC samples.
-            resample: A boolean indicating whether to resample base samples
-                at each forward pass.
             tau: The temperature parameter. Must be positive.
         """
         super().__init__(
@@ -1057,7 +1049,8 @@ class MCProbabilisticReparameterization(AbstractProbabilisticReparameterization)
             categorical_features: A dictionary mapping indices to cardinalities
                 for the categorical features.
             batch_limit: The chunk size used in evaluating PR to limit memory
-                overhead.
+                overhead. If None, all ``mc_samples`` samples are evaluated in a
+                single batch.
             apply_numeric: A boolean indicated if categoricals should be supplied
                 to the underlying acquisition function in numeric representation.
             mc_samples: The number of MC samples for MC probabilistic
