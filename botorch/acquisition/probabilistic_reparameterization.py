@@ -21,7 +21,6 @@ from botorch.acquisition.wrapper import AbstractAcquisitionFunctionWrapper
 from botorch.models.transforms.input import (
     ChainedInputTransform,
     InputTransform,
-    Normalize,
     OneHotToNumeric,
 )
 from botorch.utils.sampling import draw_sobol_samples
@@ -116,16 +115,12 @@ class _MCProbabilisticReparameterization(Function):
             ctx.ma_hidden = ma_hidden
             ctx.X_shape = X.shape
             tilde_x_samples = input_tf(X.unsqueeze(-3))
-            if "unnormalize" in input_tf:
-                unnormalized_X = input_tf["unnormalize"](X)
-            else:
-                unnormalized_X = X
             # save the rounding component
             rounding_component = tilde_x_samples.clone()
             if integer_indices.shape[0] > 0:
                 # for integers: whether each sample rounded up
                 rounding = input_tf["round"].get_integer_rounding_tuple(
-                    unnormalized_X.detach().unsqueeze(-3)
+                    X.detach().unsqueeze(-3)
                 )
                 _, rounded_up = _sample_integers(
                     rounding=rounding, u=input_tf["round"].base_samples
@@ -134,19 +129,12 @@ class _MCProbabilisticReparameterization(Function):
                     tilde_x_samples
                 )
             ctx.rounding_component = rounding_component[..., ctx.discrete_indices]
-            # the score is w.r.t. the unnormalized integers, so the gradient
-            # w.r.t. X is scaled by the Jacobian of the unnormalization
-            jacobian = torch.ones(X.shape[-1], dtype=X.dtype, device=X.device)
-            if integer_indices.shape[0] > 0:
-                lb, ub = input_tf["round"].integer_bounds.to(X)
-                jacobian[integer_indices] = ub - lb
-            ctx.jacobian = jacobian[ctx.discrete_indices]
             ctx.tau = input_tf["round"].tau
             if hasattr(input_tf["round"], "base_samples"):
                 ctx.base_samples = input_tf["round"].base_samples.detach()
             # save the probabilities of rounding up (integers) and of each
             # category (categoricals)
-            ctx.prob = input_tf["round"].get_rounding_prob(unnormalized_X)
+            ctx.prob = input_tf["round"].get_rounding_prob(X)
 
             if categorical_indices.shape[0] > 0:
                 ctx.base_samples_categorical = input_tf[
@@ -214,7 +202,7 @@ class _MCProbabilisticReparameterization(Function):
                     rounding_component - prob
                 )
 
-            grads = (sample_level / ctx.tau).mean(dim=-3) * ctx.jacobian
+            grads = (sample_level / ctx.tau).mean(dim=-3)
 
             new_grads = (
                 grad_output.view(
@@ -260,15 +248,7 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
 
     See [Daulton2022bopr]_ for details.
 
-    This will typically be used in conjunction with normalization as
-    follows:
-
-    In eval() mode (i.e. after training), the inputs pass
-    would typically be normalized to the unit cube (e.g. during candidate
-    optimization).
-    1. These are unnormalized back to the raw input space.
-    2. The discrete values are created.
-    3. All values are normalized to the unit cube.
+    Categorical inputs are in one-hot representation.
     """
 
     def __init__(
@@ -287,8 +267,7 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
 
         Args:
             one_hot_bounds: The raw search space bounds where categoricals are
-                encoded in one-hot representation and the integer parameters
-                are not normalized.
+                encoded in one-hot representation.
             integer_indices: The indices of the integer inputs.
             categorical_features: The indices and cardinality of
                 each categorical feature. The features are assumed
@@ -416,8 +395,7 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
         Each integer parameter is rounded according to its fractional part.
 
         Args:
-            X: A ``batch_shape x n x d``-dim tensor of inputs in the raw
-                (unnormalized) integer space.
+            X: A ``batch_shape x n x d``-dim tensor of inputs.
 
         Returns:
             An ``_IntegerRounding`` tuple.
@@ -493,15 +471,7 @@ class AnalyticProbabilisticReparameterizationInputTransform(
 
     See [Daulton2022bopr]_ for details.
 
-    This will typically be used in conjunction with normalization as
-    follows:
-
-    In eval() mode (i.e. after training), the inputs pass
-    would typically be normalized to the unit cube (e.g. during candidate
-    optimization).
-    1. These are unnormalized back to the raw input space.
-    2. The discrete values are created.
-    3. All values are normalized to the unit cube.
+    Categorical inputs are in one-hot representation.
     """
 
     def __init__(
@@ -518,8 +488,7 @@ class AnalyticProbabilisticReparameterizationInputTransform(
 
         Args:
             one_hot_bounds: The raw search space bounds where categoricals are
-                encoded in one-hot representation and the integer parameters
-                are not normalized.
+                encoded in one-hot representation.
             integer_indices: The indices of the integer inputs.
             categorical_features: The indices and cardinality of
                 each categorical feature. The features are assumed
@@ -701,15 +670,7 @@ class MCProbabilisticReparameterizationInputTransform(
 
     See [Daulton2022bopr]_ for details.
 
-    This will typically be used in conjunction with normalization as
-    follows:
-
-    In eval() mode (i.e. after training), the inputs pass
-    would typically be normalized to the unit cube (e.g. during candidate
-    optimization).
-    1. These are unnormalized back to the raw input space.
-    2. The discrete ordinal values are sampled.
-    3. All values are normalized to the unit cube.
+    Categorical inputs are in one-hot representation.
     """
 
     def __init__(
@@ -728,8 +689,7 @@ class MCProbabilisticReparameterizationInputTransform(
 
         Args:
             one_hot_bounds: The raw search space bounds where categoricals are
-                encoded in one-hot representation and the integer parameters
-                are not normalized.
+                encoded in one-hot representation.
             integer_indices: The indices of the integer inputs.
             categorical_features: The indices and cardinality of
                 each categorical feature. The features are assumed
@@ -898,8 +858,7 @@ def get_probabilistic_reparameterization_input_transform(
 
     Args:
         one_hot_bounds: The raw search space bounds where categoricals are
-            encoded in one-hot representation and the integer parameters
-            are not normalized.
+            encoded in one-hot representation.
         integer_indices: The indices of the integer parameters
         categorical_features: A dictionary mapping indices to cardinalities
             for the categorical features.
@@ -916,17 +875,6 @@ def get_probabilistic_reparameterization_input_transform(
         The probabilistic reparameterization input transformation.
     """
     tfs = OrderedDict()
-    if integer_indices is not None and len(integer_indices) > 0:
-        # unnormalize to integer space
-        tfs["unnormalize"] = Normalize(
-            d=one_hot_bounds.shape[1],
-            bounds=one_hot_bounds,
-            indices=integer_indices,
-            transform_on_train=False,
-            transform_on_eval=True,
-            transform_on_fantasize=False,
-            reverse=True,
-        )
     if use_analytic:
         tfs["round"] = AnalyticProbabilisticReparameterizationInputTransform(
             one_hot_bounds=one_hot_bounds,
@@ -942,17 +890,6 @@ def get_probabilistic_reparameterization_input_transform(
             resample=resample,
             mc_samples=mc_samples,
             tau=tau,
-        )
-    if integer_indices is not None and len(integer_indices) > 0:
-        # normalize to unit cube
-        tfs["normalize"] = Normalize(
-            d=one_hot_bounds.shape[1],
-            bounds=one_hot_bounds,
-            indices=integer_indices,
-            transform_on_train=False,
-            transform_on_eval=True,
-            transform_on_fantasize=False,
-            reverse=False,
         )
     tf = ChainedInputTransform(**tfs)
     tf.eval()
@@ -984,8 +921,7 @@ class AbstractProbabilisticReparameterization(AbstractAcquisitionFunctionWrapper
         Args:
             acq_function: The acquisition function.
             one_hot_bounds: The raw search space bounds where categoricals are
-                encoded in one-hot representation and the integer parameters
-                are not normalized.
+                encoded in one-hot representation.
             integer_indices: The indices of the integer parameters
             categorical_features: A dictionary mapping indices to cardinalities
                 for the categorical features.
@@ -1096,7 +1032,6 @@ class AbstractProbabilisticReparameterization(AbstractAcquisitionFunctionWrapper
         r"""Sample discrete candidates from the distribution parameterized by X.
 
         Use this to sample valid candidates after optimizing the acquisition function.
-        The inputs X should be normalized to the unit cube.
 
         Args:
             X: A ``batch_shape x d``-dim tensor of distribution parameters.
@@ -1104,21 +1039,18 @@ class AbstractProbabilisticReparameterization(AbstractAcquisitionFunctionWrapper
         Returns:
             A ``batch_shape x d``-dim tensor of sampled candidates.
         """
-        if "unnormalize" in self.input_transform:
-            unnormalized_X = self.input_transform["unnormalize"](X)
-        else:
-            unnormalized_X = X.clone()
+        X = X.clone()
         round_tf = self.input_transform["round"]
-        # compute the categorical probabilities before modifying unnormalized_X
-        prob = round_tf.get_rounding_prob(X=unnormalized_X)
+        # compute the categorical probabilities before modifying X
+        prob = round_tf.get_rounding_prob(X=X)
         discrete_idx = self.integer_indices.shape[0]
         if discrete_idx > 0:
             # sample from the rounding tuple using fresh uniform samples
-            rounding = round_tf.get_integer_rounding_tuple(unnormalized_X.detach())
-            unnormalized_X[..., self.integer_indices], _ = _sample_integers(
+            rounding = round_tf.get_integer_rounding_tuple(X.detach())
+            X[..., self.integer_indices], _ = _sample_integers(
                 rounding=rounding, u=torch.rand_like(rounding.p_hi)
             )
-        # this is the starting index for the categoricals in unnormalized_X
+        # this is the starting index for the categoricals in X
         raw_idx = self.cont_indices.shape[0] + discrete_idx
         if self.categorical_indices.shape[0] > 0:
             for cardinality in self.categorical_features.values():
@@ -1129,13 +1061,10 @@ class AbstractProbabilisticReparameterization(AbstractAcquisitionFunctionWrapper
                     num_classes=cardinality,
                 )
                 raw_end = raw_idx + cardinality
-                unnormalized_X[..., raw_idx:raw_end] = z
+                X[..., raw_idx:raw_end] = z
                 discrete_idx = discrete_end
                 raw_idx = raw_end
-        # normalize X
-        if "normalize" in self.input_transform:
-            return self.input_transform["normalize"](unnormalized_X)
-        return unnormalized_X
+        return X
 
 
 class AnalyticProbabilisticReparameterization(AbstractProbabilisticReparameterization):
@@ -1160,8 +1089,7 @@ class AnalyticProbabilisticReparameterization(AbstractProbabilisticReparameteriz
         Args:
             acq_function: The acquisition function.
             one_hot_bounds: The raw search space bounds where categoricals are
-                encoded in one-hot representation and the integer parameters
-                are not normalized.
+                encoded in one-hot representation.
             integer_indices: The indices of the integer parameters
             categorical_features: A dictionary mapping indices to cardinalities
                 for the categorical features.
@@ -1205,13 +1133,8 @@ class AnalyticProbabilisticReparameterization(AbstractProbabilisticReparameteriz
             # PR does not support batch > 1. This is caught by the input transform
             raise NotImplementedError  # pragma: no cover
 
-        # save the probabilities
-        if "unnormalize" in self.input_transform:
-            unnormalized_X = self.input_transform["unnormalize"](X)
-        else:
-            unnormalized_X = X
         # this is batch_shape x n_discrete (after squeezing)
-        probs = self.input_transform["round"].get_probs(X=unnormalized_X).squeeze(-1)
+        probs = self.input_transform["round"].get_probs(X=X).squeeze(-1)
         # TODO: filter discrete configs with zero probability. This would require
         # padding because there may be a different number in each batch.
         while start_idx < X_discrete_all.shape[-3]:
@@ -1250,8 +1173,7 @@ class MCProbabilisticReparameterization(AbstractProbabilisticReparameterization)
         Args:
             acq_function: The acquisition function.
             one_hot_bounds: The raw search space bounds where categoricals are
-                encoded in one-hot representation and the integer parameters
-                are not normalized.
+                encoded in one-hot representation.
             integer_indices: The indices of the integer parameters
             categorical_features: A dictionary mapping indices to cardinalities
                 for the categorical features.
