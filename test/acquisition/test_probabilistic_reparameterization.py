@@ -10,14 +10,13 @@ from botorch.acquisition import (
 from botorch.acquisition.probabilistic_reparameterization import (
     AnalyticProbabilisticReparameterization,
     AnalyticProbabilisticReparameterizationInputTransform,
-    get_probabilistic_reparameterization_input_transform,
     MCProbabilisticReparameterization,
     MCProbabilisticReparameterizationInputTransform,
 )
 from botorch.generation.gen import gen_candidates_scipy, gen_candidates_torch
 from botorch.models import MixedSingleTaskGP
 from botorch.models.transforms.factory import get_rounding_input_transform
-from botorch.models.transforms.input import ChainedInputTransform, OneHotToNumeric
+from botorch.models.transforms.input import OneHotToNumeric
 from botorch.optim import optimize_acqf, optimize_acqf_mixed
 from botorch.test_functions.synthetic import Ackley, AckleyMixed
 from botorch.utils.sampling import draw_sobol_samples
@@ -198,35 +197,39 @@ class TestProbabilisticReparameterizationInputTransform(BotorchTestCase):
     ):
         with self.subTest("single categorical"):
             bounds = torch.tensor([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]], **self.tkwargs)
-            tf = get_probabilistic_reparameterization_input_transform(
-                one_hot_bounds=bounds, categorical_features={0: 3}, use_analytic=True
+            tf = AnalyticProbabilisticReparameterizationInputTransform(
+                one_hot_bounds=bounds,
+                categorical_features={0: 3},
+                **self.analytic_params,
             )
             X = torch.tensor([[[0.2, 0.7, 0.1]]], **self.tkwargs)
             expected = torch.eye(3, **self.tkwargs).unsqueeze(-2)
-            self.assertAllClose(tf(X), expected)
+            self.assertAllClose(tf.transform(X), expected)
 
         with self.subTest("integers only"):
             bounds = torch.tensor([[0.0, 0.0], [3.0, 2.0]], **self.tkwargs)
-            tf = get_probabilistic_reparameterization_input_transform(
-                one_hot_bounds=bounds, integer_indices=[0, 1], use_analytic=True
+            tf = AnalyticProbabilisticReparameterizationInputTransform(
+                one_hot_bounds=bounds,
+                integer_indices=[0, 1],
+                **self.analytic_params,
             )
             X = torch.tensor([[[1.2, 1.8]]], **self.tkwargs)
             expected = torch.cartesian_prod(torch.arange(4), torch.arange(3))
-            self.assertAllClose(tf(X), expected.to(X).unsqueeze(-2))
+            self.assertAllClose(tf.transform(X), expected.to(X).unsqueeze(-2))
 
         with self.subTest("integer and categorical"):
             bounds = torch.tensor([[0.0, 0.0, 0.0], [3.0, 1.0, 1.0]], **self.tkwargs)
-            tf = get_probabilistic_reparameterization_input_transform(
+            tf = AnalyticProbabilisticReparameterizationInputTransform(
                 one_hot_bounds=bounds,
                 integer_indices=[0],
                 categorical_features={1: 2},
-                use_analytic=True,
+                **self.analytic_params,
             )
             X = torch.tensor([[[1.2, 0.3, 0.7]]], **self.tkwargs)
             expected_int = torch.arange(4, **self.tkwargs).repeat_interleave(2)
             expected_cat = torch.eye(2, **self.tkwargs).repeat(4, 1)
             expected = torch.cat([expected_int.unsqueeze(-1), expected_cat], dim=-1)
-            self.assertAllClose(tf(X), expected.unsqueeze(-2))
+            self.assertAllClose(tf.transform(X), expected.unsqueeze(-2))
 
     def test_probabilistic_reparameterization_transform_invalid_forward(self):
         for use_analytic in (True, False):
@@ -461,133 +464,6 @@ class TestProbabilisticReparameterizationInputTransform(BotorchTestCase):
         self.assertFalse(tf_cat1.equals(tf_cat3))
 
 
-class TestGetProbabilisticReparameterizationInputTransform(BotorchTestCase):
-    def test_get_probabilistic_reparameterization_input_transform(self):
-        for dtype in (torch.float, torch.double):
-            for use_analytic in (True, False):
-                with self.subTest(dtype=dtype, use_analytic=use_analytic):
-                    self._test_get_probabilistic_reparameterization_input_transform(
-                        dtype=dtype, use_analytic=use_analytic
-                    )
-
-    def _test_get_probabilistic_reparameterization_input_transform(
-        self, dtype: torch.dtype, use_analytic: bool
-    ):
-        expected_pr_transform_cls = (
-            AnalyticProbabilisticReparameterizationInputTransform
-            if use_analytic
-            else MCProbabilisticReparameterizationInputTransform
-        )
-
-        one_hot_bounds = torch.tensor(
-            [
-                [0, 5],
-                [0, 4],
-                [0, 1],
-                [0, 1],
-                [0, 1],
-                [0, 1],
-                [0, 1],
-            ],
-            dtype=dtype,
-            device=self.device,
-        ).t()
-
-        with self.assertRaises(ValueError):
-            # test no integer or categorical
-            get_probabilistic_reparameterization_input_transform(
-                one_hot_bounds=one_hot_bounds,
-            )
-
-        categorical_features = {2: 2, 4: 3}
-        integer_indices = [1]
-        mc_samples = 64
-        resample = False
-        tau = 0.2
-        # test both integer and categorical
-        tf = get_probabilistic_reparameterization_input_transform(
-            one_hot_bounds=one_hot_bounds,
-            integer_indices=integer_indices,
-            categorical_features=categorical_features,
-            use_analytic=use_analytic,
-            mc_samples=mc_samples,
-            resample=resample,
-            tau=tau,
-        )
-        self.assertIsInstance(tf, ChainedInputTransform)
-        tfs = list(tf.items())
-
-        self.assertEqual(len(tfs), 1)
-        tf_name_i, tf_i = tfs[0]
-        self.assertEqual(tf_name_i, "round")
-        self.assertIsInstance(tf_i, expected_pr_transform_cls)
-        self.assertEqual(tf_i.categorical_features, categorical_features)
-        self.assertEqual(tf_i.tau, tau)
-        if not use_analytic:
-            self.assertEqual(tf_i.mc_samples, mc_samples)
-            self.assertEqual(tf_i.resample, resample)
-
-        # test forward
-        X = draw_sobol_samples(bounds=one_hot_bounds, n=4, q=1).unsqueeze(-3)
-        X_tf = tf(X)
-        # assert the continuous param is unaffected
-        expected_samples = (
-            tf["round"].all_discrete_options.shape[0]
-            if use_analytic
-            else tf["round"].mc_samples
-        )
-        self.assertEqual(expected_samples, X_tf.shape[-3])
-        X_expanded = X.expand(*X.shape[:-3], expected_samples, *X.shape[-2:])
-        self.assertTrue(torch.equal(X_tf[..., 0], X_expanded[..., 0]))
-        # check that integer params are rounded
-        self.assertTrue(torch.all(X_tf[..., integer_indices] % 1 == 0))
-        # check that categoricals are discretized - check onehot constraint
-        for start, card in categorical_features.items():
-            end = start + card
-            self.assertTrue(torch.all(X_tf[..., start:end].sum(dim=-1) == 1))
-        # test transform on train/eval/fantasize
-        for tf_i in tf.values():
-            self.assertFalse(tf_i.transform_on_train)
-            self.assertTrue(tf_i.transform_on_eval)
-            # self.assertFalse(tf_i.transform_on_fantasize)
-
-        # test categoricals, no integers
-        tf = get_probabilistic_reparameterization_input_transform(
-            one_hot_bounds=one_hot_bounds,
-            integer_indices=None,
-            categorical_features=categorical_features,
-            use_analytic=use_analytic,
-            mc_samples=mc_samples,
-            resample=resample,
-            tau=tau,
-        )
-        tfs = list(tf.items())
-        self.assertEqual(len(tfs), 1)
-        tf_name_i, tf_i = tfs[0]
-        self.assertEqual(tf_name_i, "round")
-        self.assertIsInstance(tf_i, expected_pr_transform_cls)
-        self.assertIsNone(tf_i.integer_indices)
-        self.assertEqual(tf_i.categorical_features, categorical_features)
-
-        # test integers, no categoricals
-        integer_indices = [one_hot_bounds.shape[1] - 1]
-        tf = get_probabilistic_reparameterization_input_transform(
-            one_hot_bounds=one_hot_bounds,
-            integer_indices=integer_indices,
-            categorical_features=None,
-            use_analytic=use_analytic,
-            mc_samples=mc_samples,
-            resample=resample,
-            tau=tau,
-        )
-
-        tfs = list(tf.items())
-        self.assertEqual(len(tfs), 1)
-        _, tf_i = tfs[0]
-        self.assertEqual(tf_i.integer_indices.tolist(), integer_indices)
-        self.assertIsNone(tf_i.categorical_features)
-
-
 class TestProbabilisticReparameterization(BotorchTestCase):
     def setUp(self):
         super().setUp()
@@ -815,7 +691,7 @@ class TestProbabilisticReparameterization(BotorchTestCase):
         )
         num_discrete_options = 2 ** len(f.discrete_inds)
         self.assertEqual(
-            pr_analytic_no_batch_limit.input_transform["round"].num_discrete_options,
+            pr_analytic_no_batch_limit.input_transform.num_discrete_options,
             num_discrete_options,
         )
         self.assertEqual(pr_analytic_no_batch_limit.batch_limit, num_discrete_options)
@@ -1062,7 +938,7 @@ class TestProbabilisticReparameterization(BotorchTestCase):
         pr_analytic = AnalyticProbabilisticReparameterization(**pr_kwargs)
         pr_mc = MCProbabilisticReparameterization(**pr_kwargs, mc_samples=num_samples)
 
-        round_tf = pr_analytic.input_transform["round"]
+        round_tf = pr_analytic.input_transform
         options = round_tf.all_discrete_options[:, integer_indices]
         probs = round_tf.get_probs(X).flatten()
 

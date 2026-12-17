@@ -11,18 +11,13 @@ See [Daulton2022bopr]_ for details.
 """
 
 from abc import ABC
-from collections import OrderedDict
 from contextlib import ExitStack
 from typing import NamedTuple
 
 import torch
 from botorch.acquisition.acquisition import AcquisitionFunction
 from botorch.acquisition.wrapper import AbstractAcquisitionFunctionWrapper
-from botorch.models.transforms.input import (
-    ChainedInputTransform,
-    InputTransform,
-    OneHotToNumeric,
-)
+from botorch.models.transforms.input import InputTransform, OneHotToNumeric
 from botorch.utils.sampling import draw_sobol_samples
 from torch import Tensor
 from torch.autograd import Function
@@ -71,7 +66,7 @@ class _MCProbabilisticReparameterization(Function):
         ctx,
         X: Tensor,
         acq_function: AcquisitionFunction,
-        input_tf: InputTransform,
+        input_tf: "MCProbabilisticReparameterizationInputTransform",
         batch_limit: int | None,
         integer_indices: Tensor,
         cont_indices: Tensor,
@@ -108,7 +103,7 @@ class _MCProbabilisticReparameterization(Function):
                 X = torch.stack(cols, dim=-1)
             else:
                 ctx.cont_X = None
-            ctx.discrete_indices = input_tf["round"].discrete_indices
+            ctx.discrete_indices = input_tf.discrete_indices
             ctx.cont_indices = cont_indices
             ctx.categorical_indices = categorical_indices
             ctx.ma_counter = ma_counter
@@ -119,27 +114,23 @@ class _MCProbabilisticReparameterization(Function):
             rounding_component = tilde_x_samples.clone()
             if integer_indices.shape[0] > 0:
                 # for integers: whether each sample rounded up
-                rounding = input_tf["round"].get_integer_rounding_tuple(
-                    X.detach().unsqueeze(-3)
-                )
+                rounding = input_tf.get_integer_rounding_tuple(X.detach().unsqueeze(-3))
                 _, rounded_up = _sample_integers(
-                    rounding=rounding, u=input_tf["round"].base_samples
+                    rounding=rounding, u=input_tf.base_samples
                 )
                 rounding_component[..., integer_indices] = rounded_up.to(
                     tilde_x_samples
                 )
             ctx.rounding_component = rounding_component[..., ctx.discrete_indices]
-            ctx.tau = input_tf["round"].tau
-            if hasattr(input_tf["round"], "base_samples"):
-                ctx.base_samples = input_tf["round"].base_samples.detach()
+            ctx.tau = input_tf.tau
+            if hasattr(input_tf, "base_samples"):
+                ctx.base_samples = input_tf.base_samples.detach()
             # save the probabilities of rounding up (integers) and of each
             # category (categoricals)
-            ctx.prob = input_tf["round"].get_rounding_prob(X)
+            ctx.prob = input_tf.get_rounding_prob(X)
 
             if categorical_indices.shape[0] > 0:
-                ctx.base_samples_categorical = input_tf[
-                    "round"
-                ].base_samples_categorical.clone()
+                ctx.base_samples_categorical = input_tf.base_samples_categorical.clone()
             # compute the acquisition function where inputs are rounded according
             # to base_samples < prob
             ctx.tilde_x_samples = tilde_x_samples
@@ -838,64 +829,6 @@ class MCProbabilisticReparameterizationInputTransform(
         )
 
 
-def get_probabilistic_reparameterization_input_transform(
-    one_hot_bounds: Tensor,
-    integer_indices: list[int] | None = None,
-    categorical_features: dict[int, int] | None = None,
-    use_analytic: bool = False,
-    mc_samples: int = 128,
-    resample: bool = False,
-    tau: float = 0.1,
-) -> ChainedInputTransform:
-    r"""Construct InputTransform for Probabilistic Reparameterization.
-
-    Note: this is intended to be used only for acquisition optimization
-    in via the AnalyticProbabilisticReparameterization and
-    MCProbabilisticReparameterization classes. This is not intended to be
-    attached to a botorch Model.
-
-    See [Daulton2022bopr]_ for details.
-
-    Args:
-        one_hot_bounds: The raw search space bounds where categoricals are
-            encoded in one-hot representation.
-        integer_indices: The indices of the integer parameters
-        categorical_features: A dictionary mapping indices to cardinalities
-            for the categorical features.
-        use_analytic: A boolean indicating whether to use analytic
-            probabilistic reparameterization.
-        mc_samples: The number of MC samples for MC probabilistic
-            reparameterization.
-        resample: A boolean indicating whether to resample with MC
-            probabilistic reparameterization on each forward pass.
-        tau: The temperature parameter used to determine the probabilities.
-            Must be positive.
-
-    Returns:
-        The probabilistic reparameterization input transformation.
-    """
-    tfs = OrderedDict()
-    if use_analytic:
-        tfs["round"] = AnalyticProbabilisticReparameterizationInputTransform(
-            one_hot_bounds=one_hot_bounds,
-            integer_indices=integer_indices,
-            categorical_features=categorical_features,
-            tau=tau,
-        )
-    else:
-        tfs["round"] = MCProbabilisticReparameterizationInputTransform(
-            one_hot_bounds=one_hot_bounds,
-            integer_indices=integer_indices,
-            categorical_features=categorical_features,
-            resample=resample,
-            mc_samples=mc_samples,
-            tau=tau,
-        )
-    tf = ChainedInputTransform(**tfs)
-    tf.eval()
-    return tf
-
-
 class AbstractProbabilisticReparameterization(AbstractAcquisitionFunctionWrapper):
     r"""Acquisition Function Wrapper that leverages probabilistic reparameterization.
 
@@ -904,7 +837,7 @@ class AbstractProbabilisticReparameterization(AbstractAcquisitionFunctionWrapper
     See [Daulton2022bopr]_ for details.
     """
 
-    input_transform: ChainedInputTransform
+    input_transform: AbstractProbabilisticReparameterizationInputTransform
 
     def __init__(
         self,
@@ -1040,13 +973,12 @@ class AbstractProbabilisticReparameterization(AbstractAcquisitionFunctionWrapper
             A ``batch_shape x d``-dim tensor of sampled candidates.
         """
         X = X.clone()
-        round_tf = self.input_transform["round"]
         # compute the categorical probabilities before modifying X
-        prob = round_tf.get_rounding_prob(X=X)
+        prob = self.input_transform.get_rounding_prob(X=X)
         discrete_idx = self.integer_indices.shape[0]
         if discrete_idx > 0:
             # sample from the rounding tuple using fresh uniform samples
-            rounding = round_tf.get_integer_rounding_tuple(X.detach())
+            rounding = self.input_transform.get_integer_rounding_tuple(X.detach())
             X[..., self.integer_indices], _ = _sample_integers(
                 rounding=rounding, u=torch.rand_like(rounding.p_hi)
             )
@@ -1112,15 +1044,15 @@ class AnalyticProbabilisticReparameterization(AbstractProbabilisticReparameteriz
         )
         # create input transform
         # need to compute cross product of discrete options and weights
-        self.input_transform = get_probabilistic_reparameterization_input_transform(
+        self.input_transform = AnalyticProbabilisticReparameterizationInputTransform(
             one_hot_bounds=one_hot_bounds,
-            use_analytic=True,
             integer_indices=integer_indices,
             categorical_features=categorical_features,
             tau=tau,
         )
+        self.input_transform.eval()
         if self.batch_limit is None:
-            self.batch_limit = self.input_transform["round"].num_discrete_options
+            self.batch_limit = self.input_transform.num_discrete_options
 
     def forward(self, X: Tensor) -> Tensor:
         r"""Evaluate PR."""
@@ -1134,7 +1066,7 @@ class AnalyticProbabilisticReparameterization(AbstractProbabilisticReparameteriz
             raise NotImplementedError  # pragma: no cover
 
         # this is batch_shape x n_discrete (after squeezing)
-        probs = self.input_transform["round"].get_probs(X=X).squeeze(-1)
+        probs = self.input_transform.get_probs(X=X).squeeze(-1)
         # TODO: filter discrete configs with zero probability. This would require
         # padding because there may be a different number in each batch.
         while start_idx < X_discrete_all.shape[-3]:
@@ -1206,14 +1138,15 @@ class MCProbabilisticReparameterization(AbstractProbabilisticReparameterization)
         self.use_ma_baseline = use_ma_baseline
         self._pr_acq_function = _MCProbabilisticReparameterization
         # create input transform
-        self.input_transform = get_probabilistic_reparameterization_input_transform(
-            integer_indices=integer_indices,
+        self.input_transform = MCProbabilisticReparameterizationInputTransform(
             one_hot_bounds=one_hot_bounds,
+            integer_indices=integer_indices,
             categorical_features=categorical_features,
             mc_samples=mc_samples,
-            tau=tau,
             resample=resample,
+            tau=tau,
         )
+        self.input_transform.eval()
         self.ma_decay = ma_decay
 
     def forward(self, X: Tensor) -> Tensor:
