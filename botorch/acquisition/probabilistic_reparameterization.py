@@ -257,7 +257,7 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
         r"""Initialize transform.
 
         Args:
-            one_hot_bounds: The raw search space bounds where categoricals are
+            one_hot_bounds: The search space bounds, where categoricals are
                 encoded in one-hot representation.
             integer_indices: The indices of the integer inputs.
             categorical_features: The indices and cardinality of
@@ -478,7 +478,7 @@ class AnalyticProbabilisticReparameterizationInputTransform(
         r"""Initialize transform.
 
         Args:
-            one_hot_bounds: The raw search space bounds where categoricals are
+            one_hot_bounds: The search space bounds, where categoricals are
                 encoded in one-hot representation.
             integer_indices: The indices of the integer inputs.
             categorical_features: The indices and cardinality of
@@ -679,7 +679,7 @@ class MCProbabilisticReparameterizationInputTransform(
         r"""Initialize transform.
 
         Args:
-            one_hot_bounds: The raw search space bounds where categoricals are
+            one_hot_bounds: The search space bounds, where categoricals are
                 encoded in one-hot representation.
             integer_indices: The indices of the integer inputs.
             categorical_features: The indices and cardinality of
@@ -815,17 +815,10 @@ class MCProbabilisticReparameterizationInputTransform(
         Returns:
             A boolean indicating if the other transform is equivalent.
         """
-        if hasattr(self, "base_samples") and hasattr(other, "base_samples"):
-            equal_base_samples = torch.equal(self.base_samples, other.base_samples)
-        else:
-            equal_base_samples = not hasattr(self, "base_samples") and not hasattr(
-                other, "base_samples"
-            )
         return (
             super().equals(other=other)
             and (self.resample == other.resample)
             and (self.mc_samples == other.mc_samples)
-            and equal_base_samples
         )
 
 
@@ -853,7 +846,7 @@ class AbstractProbabilisticReparameterization(AbstractAcquisitionFunctionWrapper
 
         Args:
             acq_function: The acquisition function.
-            one_hot_bounds: The raw search space bounds where categoricals are
+            one_hot_bounds: The search space bounds, where categoricals are
                 encoded in one-hot representation.
             integer_indices: The indices of the integer parameters
             categorical_features: A dictionary mapping indices to cardinalities
@@ -889,18 +882,11 @@ class AbstractProbabilisticReparameterization(AbstractAcquisitionFunctionWrapper
                     integer_indices, dtype=torch.long, device=one_hot_bounds.device
                 ),
             )
-            self.register_buffer("integer_bounds", one_hot_bounds[:, integer_indices])
             discrete_indices.extend(integer_indices)
         else:
             self.register_buffer(
                 "integer_indices",
                 torch.tensor([], dtype=torch.long, device=one_hot_bounds.device),
-            )
-            self.register_buffer(
-                "integer_bounds",
-                torch.tensor(
-                    [], dtype=one_hot_bounds.dtype, device=one_hot_bounds.device
-                ),
             )
         dim = one_hot_bounds.shape[1]
         if categorical_features is not None and len(categorical_features) > 0:
@@ -983,7 +969,7 @@ class AbstractProbabilisticReparameterization(AbstractAcquisitionFunctionWrapper
                 rounding=rounding, u=torch.rand_like(rounding.p_hi)
             )
         # this is the starting index for the categoricals in X
-        raw_idx = self.cont_indices.shape[0] + discrete_idx
+        X_idx = self.cont_indices.shape[0] + discrete_idx
         if self.categorical_indices.shape[0] > 0:
             for cardinality in self.categorical_features.values():
                 discrete_end = discrete_idx + cardinality
@@ -992,10 +978,10 @@ class AbstractProbabilisticReparameterization(AbstractAcquisitionFunctionWrapper
                     torch.distributions.Categorical(probs=p).sample(),
                     num_classes=cardinality,
                 )
-                raw_end = raw_idx + cardinality
-                X[..., raw_idx:raw_end] = z
+                X_end = X_idx + cardinality
+                X[..., X_idx:X_end] = z
                 discrete_idx = discrete_end
-                raw_idx = raw_end
+                X_idx = X_end
         return X
 
 
@@ -1020,7 +1006,7 @@ class AnalyticProbabilisticReparameterization(AbstractProbabilisticReparameteriz
 
         Args:
             acq_function: The acquisition function.
-            one_hot_bounds: The raw search space bounds where categoricals are
+            one_hot_bounds: The search space bounds, where categoricals are
                 encoded in one-hot representation.
             integer_indices: The indices of the integer parameters
             categorical_features: A dictionary mapping indices to cardinalities
@@ -1104,7 +1090,7 @@ class MCProbabilisticReparameterization(AbstractProbabilisticReparameterization)
 
         Args:
             acq_function: The acquisition function.
-            one_hot_bounds: The raw search space bounds where categoricals are
+            one_hot_bounds: The search space bounds, where categoricals are
                 encoded in one-hot representation.
             integer_indices: The indices of the integer parameters
             categorical_features: A dictionary mapping indices to cardinalities

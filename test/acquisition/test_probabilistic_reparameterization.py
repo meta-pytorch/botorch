@@ -441,6 +441,10 @@ class TestProbabilisticReparameterizationInputTransform(BotorchTestCase):
         tf_mc1.transform(X)
         tf_mc2.transform(X)
         self.assertFalse(tf_mc1.equals(tf_mc2))
+        # transforms with the same base_samples are equal
+        tf_mc2.base_samples = tf_mc1.base_samples.clone()
+        tf_mc2.base_samples_categorical = tf_mc1.base_samples_categorical.clone()
+        self.assertTrue(tf_mc1.equals(tf_mc2))
 
         # test that only one transform having base_samples is not equal
         tf_mc5 = MCProbabilisticReparameterizationInputTransform(**all_tf_kwargs)
@@ -611,7 +615,7 @@ class TestProbabilisticReparameterization(BotorchTestCase):
             pr_mc = MCProbabilisticReparameterization(
                 acq_function=acqf, **pr_acqf_params, **mc_params
             )
-            X = torch.tensor([[[0.5, 1.29]]], **self.tkwargs)
+            X = torch.tensor([[[0.5, 1.3]]], **self.tkwargs)
             self.assertAllClose(_grad(pr_mc, X), _grad(pr_analytic, X), rtol=0.1)
 
         # the integer is at its upper bound
