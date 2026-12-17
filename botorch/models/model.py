@@ -368,20 +368,20 @@ class FantasizeMixin(ABC):
             observation_noise = observation_noise.mean(dim=-2, keepdim=True)
         # if the inputs are empty, expand the inputs
         if X.shape[-2] == 0:
+            batch_shape = torch.broadcast_shapes(X.shape[:-2], self.batch_shape)
+            X = X.expand(batch_shape + X.shape[-2:])
             output_shape = (
-                sampler.sample_shape
-                + X.shape[:-2]
-                + self.batch_shape
-                + torch.Size([0, self.num_outputs])
+                sampler.sample_shape + batch_shape + torch.Size([0, self.num_outputs])
             )
             Y = torch.empty(output_shape, dtype=X.dtype, device=X.device)
             if observation_noise is not None:
                 kwargs["noise"] = observation_noise.expand(Y.shape[1:])
-            return self.condition_on_observations(
-                X=X,
-                Y=Y,
-                **kwargs,
-            )
+            with fantasize_flag():
+                return self.condition_on_observations(
+                    X=X,
+                    Y=Y,
+                    **kwargs,
+                )
         propagate_grads = kwargs.pop("propagate_grads", False)
         with fantasize_flag():
             with settings.propagate_grads(propagate_grads):
