@@ -293,7 +293,9 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
             else min(self.categorical_features.keys())
         )
 
-        if integer_indices is not None and len(integer_indices) > 0:
+        if integer_indices is None:
+            integer_indices = []
+        if len(integer_indices) > 0:
             if integer_indices != sorted(integer_indices):
                 raise ValueError(
                     f"{self.__class__.__name__} requires that integer_indices are "
@@ -318,12 +320,13 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
             if set(range(leftmost_int, rightmost_int + 1)) != set(integer_indices):
                 # non-contiguous integer indices
                 raise ValueError(error_msg)
-            self.register_buffer(
-                "integer_indices", torch.tensor(integer_indices, dtype=torch.long)
-            )
             discrete_indices += integer_indices
-        else:
-            self.integer_indices = None
+        self.register_buffer(
+            "integer_indices",
+            torch.tensor(
+                integer_indices, dtype=torch.long, device=one_hot_bounds.device
+            ),
+        )
 
         if self.categorical_features is not None:
             # check that the trailing dimensions are categoricals
@@ -371,13 +374,25 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
                 categorical_ends, dtype=torch.long, device=one_hot_bounds.device
             ),
         )
-        if integer_indices is None:
-            self.register_buffer(
-                "integer_bounds",
-                torch.tensor([], dtype=torch.long, device=one_hot_bounds.device),
-            )
-        else:
-            self.register_buffer("integer_bounds", one_hot_bounds[:, integer_indices])
+        dim = one_hot_bounds.shape[1]
+        self.register_buffer(
+            "categorical_indices",
+            torch.arange(
+                categorical_start_idx,
+                dim,
+                dtype=torch.long,
+                device=one_hot_bounds.device,
+            ),
+        )
+        self.register_buffer(
+            "cont_indices",
+            torch.tensor(
+                sorted(set(range(dim)) - set(discrete_indices)),
+                dtype=torch.long,
+                device=one_hot_bounds.device,
+            ),
+        )
+        self.register_buffer("integer_bounds", one_hot_bounds[:, integer_indices])
         self.tau = tau
 
     def get_integer_rounding_tuple(self, X: Tensor) -> _IntegerRounding:
@@ -410,7 +425,7 @@ class AbstractProbabilisticReparameterizationInputTransform(InputTransform, ABC)
         """
 
         X_prob = X.detach().clone()
-        if self.integer_indices is not None:
+        if self.integer_indices.shape[0] > 0:
             # compute probabilities for integers
             rounding = self.get_integer_rounding_tuple(X_prob)
             X_prob[..., self.integer_indices] = rounding.p_hi
@@ -508,12 +523,6 @@ class AnalyticProbabilisticReparameterizationInputTransform(
         # create cartesian product of discrete options
         discrete_options = []
         dim = one_hot_bounds.shape[1]
-        # get number of discrete parameters
-        num_discrete_params = 0
-        if self.integer_indices is not None:
-            num_discrete_params += self.integer_indices.shape[0]
-        if self.categorical_features is not None:
-            num_discrete_params += len(self.categorical_features)
         # add zeros for continuous params to simplify code
         for _ in range(dim - len(self.discrete_indices)):
             discrete_options.append(
@@ -601,7 +610,7 @@ class AnalyticProbabilisticReparameterizationInputTransform(
             *([1] * (X.ndim - 2)), self.all_discrete_options.shape[0], *X.shape[-2:]
         ).expand(*X.shape[:-2], self.all_discrete_options.shape[0], *X.shape[-2:])
         X = X.unsqueeze(-3)
-        if self.integer_indices is not None:
+        if self.integer_indices.shape[0] > 0:
             # compute probabilities for integers
             # each is batch_shape x 1 x n x n_integer
             rounding = self.get_integer_rounding_tuple(X)
@@ -725,7 +734,7 @@ class MCProbabilisticReparameterizationInputTransform(
 
         X_expanded = X.expand(*X.shape[:-3], self.mc_samples, *X.shape[-2:]).clone()
         X_prob = self.get_rounding_prob(X=X)
-        if self.integer_indices is not None:
+        if self.integer_indices.shape[0] > 0:
             X_int = X[..., self.integer_indices].detach()
             if (
                 not hasattr(self, "base_samples")
@@ -775,11 +784,7 @@ class MCProbabilisticReparameterizationInputTransform(
 
             # sample from multinomial as argmin_c [sample_c * exp(-x_c)]
             sample_d_start_idx = 0
-            X_categ_prob = X_prob
-            if self.integer_indices is not None:
-                n_ints = self.integer_indices.shape[0]
-                if n_ints > 0:
-                    X_categ_prob = X_prob[..., n_ints:]
+            X_categ_prob = X_prob[..., self.integer_indices.shape[0] :]
 
             for i, cardinality in enumerate(self.categorical_features.values()):
                 sample_d_end_idx = sample_d_start_idx + cardinality
@@ -874,65 +879,7 @@ class AbstractProbabilisticReparameterization(AbstractAcquisitionFunctionWrapper
             self.one_hot_to_numeric.eval()
         else:
             self.one_hot_to_numeric = None
-        discrete_indices = []
-        if integer_indices is not None:
-            self.register_buffer(
-                "integer_indices",
-                torch.tensor(
-                    integer_indices, dtype=torch.long, device=one_hot_bounds.device
-                ),
-            )
-            discrete_indices.extend(integer_indices)
-        else:
-            self.register_buffer(
-                "integer_indices",
-                torch.tensor([], dtype=torch.long, device=one_hot_bounds.device),
-            )
-        dim = one_hot_bounds.shape[1]
-        if categorical_features is not None and len(categorical_features) > 0:
-            categorical_indices = list(range(min(categorical_features.keys()), dim))
-            discrete_indices.extend(categorical_indices)
-            self.register_buffer(
-                "categorical_indices",
-                torch.tensor(
-                    categorical_indices,
-                    dtype=torch.long,
-                    device=one_hot_bounds.device,
-                ),
-            )
-            self.categorical_features = categorical_features
-        else:
-            self.register_buffer(
-                "categorical_indices",
-                torch.tensor(
-                    [],
-                    dtype=torch.long,
-                    device=one_hot_bounds.device,
-                ),
-            )
-
-        self.register_buffer(
-            "cont_indices",
-            torch.tensor(
-                sorted(set(range(dim)) - set(discrete_indices)),
-                dtype=torch.long,
-                device=one_hot_bounds.device,
-            ),
-        )
         self.model = acq_function.model  # for sample_around_best heuristic
-        # moving average baseline
-        self.register_buffer(
-            "ma_counter",
-            torch.zeros(1, dtype=one_hot_bounds.dtype, device=one_hot_bounds.device),
-        )
-        self.register_buffer(
-            "ma_hidden",
-            torch.zeros(1, dtype=one_hot_bounds.dtype, device=one_hot_bounds.device),
-        )
-        self.register_buffer(
-            "ma_baseline",
-            torch.zeros(1, dtype=one_hot_bounds.dtype, device=one_hot_bounds.device),
-        )
 
     def set_X_pending(self, X_pending: Tensor | None) -> None:
         r"""Sets the ``X_pending`` of the base acquisition function.
@@ -959,19 +906,20 @@ class AbstractProbabilisticReparameterization(AbstractAcquisitionFunctionWrapper
             A ``batch_shape x d``-dim tensor of sampled candidates.
         """
         X = X.clone()
+        input_tf = self.input_transform
         # compute the categorical probabilities before modifying X
-        prob = self.input_transform.get_rounding_prob(X=X)
-        discrete_idx = self.integer_indices.shape[0]
+        prob = input_tf.get_rounding_prob(X=X)
+        discrete_idx = input_tf.integer_indices.shape[0]
         if discrete_idx > 0:
             # sample from the rounding tuple using fresh uniform samples
-            rounding = self.input_transform.get_integer_rounding_tuple(X.detach())
-            X[..., self.integer_indices], _ = _sample_integers(
+            rounding = input_tf.get_integer_rounding_tuple(X.detach())
+            X[..., input_tf.integer_indices], _ = _sample_integers(
                 rounding=rounding, u=torch.rand_like(rounding.p_hi)
             )
         # this is the starting index for the categoricals in X
-        X_idx = self.cont_indices.shape[0] + discrete_idx
-        if self.categorical_indices.shape[0] > 0:
-            for cardinality in self.categorical_features.values():
+        X_idx = input_tf.cont_indices.shape[0] + discrete_idx
+        if input_tf.categorical_indices.shape[0] > 0:
+            for cardinality in input_tf.categorical_features.values():
                 discrete_end = discrete_idx + cardinality
                 p = prob[..., discrete_idx:discrete_end]
                 z = one_hot(
@@ -1122,6 +1070,15 @@ class MCProbabilisticReparameterization(AbstractProbabilisticReparameterization)
         if self.batch_limit is None:
             self.batch_limit = mc_samples
         self.use_ma_baseline = use_ma_baseline
+        # moving average baseline
+        self.register_buffer(
+            "ma_counter",
+            torch.zeros(1, dtype=one_hot_bounds.dtype, device=one_hot_bounds.device),
+        )
+        self.register_buffer(
+            "ma_hidden",
+            torch.zeros(1, dtype=one_hot_bounds.dtype, device=one_hot_bounds.device),
+        )
         self._pr_acq_function = _MCProbabilisticReparameterization
         # create input transform
         self.input_transform = MCProbabilisticReparameterizationInputTransform(
@@ -1142,9 +1099,9 @@ class MCProbabilisticReparameterization(AbstractProbabilisticReparameterization)
             self.acq_func,
             self.input_transform,
             self.batch_limit,
-            self.integer_indices,
-            self.cont_indices,
-            self.categorical_indices,
+            self.input_transform.integer_indices,
+            self.input_transform.cont_indices,
+            self.input_transform.categorical_indices,
             self.use_ma_baseline,
             self.one_hot_to_numeric,
             self.ma_counter,
