@@ -193,6 +193,18 @@ class qMultiObjectivePredictiveEntropySearch(AcquisitionFunction):
         num_pareto_samples = self.num_pareto_samples
         P = self.pareto_sets.shape[-2]
 
+        if M == P == 1:
+            # Only the Pareto-set block of these factors is used at test time.
+            # With one Pareto point, that block compares the point with itself
+            # and is identically zero. The training-point factors are discarded.
+            self._omega_f_nat_mean = torch.zeros(
+                (num_pareto_samples, M, N + P, P, 2), **tkwargs
+            )
+            self._omega_f_nat_cov = torch.zeros(
+                (num_pareto_samples, M, N + P, P, 2, 2), **tkwargs
+            )
+            return
+
         # initialize the predictive natural mean and variances
         (
             pred_nat_mean,
