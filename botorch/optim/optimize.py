@@ -37,6 +37,7 @@ from botorch.optim.initializers import (
 )
 from botorch.optim.parameter_constraints import (
     evaluate_feasibility,
+    nonlinear_constraint_is_feasible,
     project_to_feasible_space_via_slsqp,
 )
 from botorch.optim.stopping import ExpMAStoppingCriterion
@@ -1530,6 +1531,7 @@ def _generate_neighbors(
     discrete_choices: list[Tensor],
     X_avoid: Tensor,
     inequality_constraints: list[tuple[Tensor, Tensor, float]],
+    nonlinear_inequality_constraints: list[tuple[Callable, bool]] | None = None,
 ) -> Tensor:
     # generate all 1D perturbations
     npts = sum([len(c) for c in discrete_choices])
@@ -1540,17 +1542,29 @@ def _generate_neighbors(
         j += len(c)
     # remove invalid and infeasible points (also remove x)
     X_loc = _filter_invalid(X=X_loc, X_avoid=torch.cat((X_avoid, x)))
-    X_loc = _filter_infeasible(X=X_loc, inequality_constraints=inequality_constraints)
+    X_loc = _filter_infeasible(
+        X=X_loc,
+        inequality_constraints=inequality_constraints,
+        nonlinear_inequality_constraints=nonlinear_inequality_constraints,
+    )
     return X_loc
 
 
 def _filter_infeasible(
-    X: Tensor, inequality_constraints: list[tuple[Tensor, Tensor, float]]
+    X: Tensor,
+    inequality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
+    nonlinear_inequality_constraints: list[tuple[Callable, bool]] | None = None,
 ) -> Tensor:
     """Remove all points from ``X`` that don't satisfy the constraints."""
     is_feasible = torch.ones(X.shape[0], dtype=torch.bool, device=X.device)
-    for inds, weights, bound in inequality_constraints:
+    for inds, weights, bound in inequality_constraints or []:
         is_feasible &= (X[..., inds] * weights).sum(dim=-1) >= bound
+    for constraint, is_intrapoint in nonlinear_inequality_constraints or []:
+        is_feasible &= nonlinear_constraint_is_feasible(
+            nonlinear_inequality_constraint=constraint,
+            is_intrapoint=is_intrapoint,
+            x=X.unsqueeze(-2),
+        )
     return X[is_feasible]
 
 
@@ -1566,6 +1580,7 @@ def _gen_batch_initial_conditions_local_search(
     inequality_constraints: list[tuple[Tensor, Tensor, float]],
     min_points: int,
     max_tries: int = 100,
+    nonlinear_inequality_constraints: list[tuple[Callable, bool]] | None = None,
 ) -> Tensor:
     """Generate initial conditions for local search."""
     device = discrete_choices[0].device
@@ -1580,7 +1595,11 @@ def _gen_batch_initial_conditions_local_search(
             ]
         X = torch.unique(torch.cat((X, X_new)), dim=0)
         X = _filter_invalid(X=X, X_avoid=X_avoid)
-        X = _filter_infeasible(X=X, inequality_constraints=inequality_constraints)
+        X = _filter_infeasible(
+            X=X,
+            inequality_constraints=inequality_constraints,
+            nonlinear_inequality_constraints=nonlinear_inequality_constraints,
+        )
         if len(X) >= min_points:
             return X
     raise RuntimeError(f"Failed to generate at least {min_points} initial conditions")
@@ -1596,6 +1615,7 @@ def _gen_starting_points_local_search(
     acq_function: AcquisitionFunction,
     max_batch_size: int = 2048,
     max_tries: int = 100,
+    nonlinear_inequality_constraints: list[tuple[Callable, bool]] | None = None,
 ) -> Tensor:
     required_min_points = min_points
     provided_X0 = None
@@ -1606,7 +1626,9 @@ def _gen_starting_points_local_search(
             X=batch_initial_conditions.squeeze(1), X_avoid=X_avoid
         )
         provided_X0 = _filter_infeasible(
-            X=provided_X0, inequality_constraints=inequality_constraints
+            X=provided_X0,
+            inequality_constraints=inequality_constraints,
+            nonlinear_inequality_constraints=nonlinear_inequality_constraints,
         ).unsqueeze(1)
         required_min_points -= batch_initial_conditions.shape[0]
 
@@ -1616,6 +1638,7 @@ def _gen_starting_points_local_search(
             raw_samples=raw_samples,
             X_avoid=X_avoid,
             inequality_constraints=inequality_constraints,
+            nonlinear_inequality_constraints=nonlinear_inequality_constraints,
             min_points=min_points,
             max_tries=max_tries,
         )
@@ -1645,6 +1668,7 @@ def optimize_acqf_discrete_local_search(
     num_restarts: int = 20,
     raw_samples: int = 4096,
     inequality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
+    nonlinear_inequality_constraints: list[tuple[Callable, bool]] | None = None,
     X_avoid: Tensor | None = None,
     batch_initial_conditions: Tensor | None = None,
     max_batch_size: int = 2048,
@@ -1674,6 +1698,15 @@ def optimize_acqf_discrete_local_search(
         inequality_constraints: A list of tuples (indices, coefficients, rhs),
             with each tuple encoding an inequality constraint of the form
             ``\sum_i (X[indices[i]] * coefficients[i]) >= rhs``
+        nonlinear_inequality_constraints: A list of tuples representing the nonlinear
+            inequality constraints. The first element in the tuple is a callable
+            representing a constraint of the form ``callable(x) >= 0``. For an
+            intra-point constraint, ``callable()`` takes a one-dimensional tensor of
+            shape ``d`` and returns a scalar. The second element is a boolean,
+            indicating if it is an intra-point or inter-point constraint (``True`` for
+            intra-point, ``False`` for inter-point). Points violating a nonlinear
+            constraint are removed from the candidate and neighbor sets by rejection
+            filtering.
         X_avoid: An ``n x d`` tensor of candidates that we aren't allowed to pick.
         batch_initial_conditions: A tensor of size ``n x 1 x d`` to specify the
             initial conditions. Set this if you do not want to use default
@@ -1715,6 +1748,7 @@ def optimize_acqf_discrete_local_search(
         X_avoid = torch.zeros(0, dim, device=device, dtype=dtype)
 
     inequality_constraints = inequality_constraints or []
+    nonlinear_inequality_constraints = nonlinear_inequality_constraints or []
     for _ in range(q):
         # generate some starting points
         X0 = _gen_starting_points_local_search(
@@ -1723,6 +1757,7 @@ def optimize_acqf_discrete_local_search(
             batch_initial_conditions=batch_initial_conditions,
             X_avoid=X_avoid,
             inequality_constraints=inequality_constraints,
+            nonlinear_inequality_constraints=nonlinear_inequality_constraints,
             min_points=num_restarts,
             acq_function=acq_function,
             max_batch_size=max_batch_size,
@@ -1742,6 +1777,7 @@ def optimize_acqf_discrete_local_search(
                     discrete_choices=discrete_choices,
                     X_avoid=X_avoid,
                     inequality_constraints=inequality_constraints,
+                    nonlinear_inequality_constraints=nonlinear_inequality_constraints,
                 )
                 # there may not be any neighbors
                 if len(X_loc) == 0:

@@ -3231,6 +3231,14 @@ class TestOptimizeAcqfDiscrete(BotorchTestCase):
             )
             self.assertAllClose(X[:2], X_filtered)
 
+            # test _filter_infeasible with a nonlinear inequality constraint
+            nlc = lambda x: 5 - x[0]  # x[0] <= 5  # noqa: E731
+            X = torch.tensor([[0, 2, 5], [6, 2, 6], [1, 2, 9]], **tkwargs)
+            X_filtered = _filter_infeasible(
+                X=X, nonlinear_inequality_constraints=[(nlc, True)]
+            )
+            self.assertAllClose(X[[0, 2]], X_filtered)
+
             # test _filter_invalid
             X_filtered = _filter_invalid(X=X, X_avoid=X[1].unsqueeze(0))
             self.assertAllClose(X[[0, 2]], X_filtered)
@@ -3279,6 +3287,37 @@ class TestOptimizeAcqfDiscrete(BotorchTestCase):
             )
             self.assertEqual(len(X), 20)
             self.assertAllClose(torch.unique(X, dim=0), X)
+
+    def test_optimize_acqf_discrete_local_search_nonlinear_constraints(self):
+        for dtype in (torch.float, torch.double):
+            tkwargs = {"device": self.device, "dtype": dtype}
+
+            mock_acq_function = SquaredAcquisitionFunction()
+            mock_acq_function.set_X_pending(None)
+            discrete_choices = [
+                torch.tensor([0, 1, 6], **tkwargs),
+                torch.tensor([2, 3, 4], **tkwargs),
+                torch.tensor([5, 6, 9], **tkwargs),
+            ]
+            # The unconstrained optimum is [6, 4, 9] (see the sibling test), which
+            # violates the nonlinear intra-point constraint ``x[0] <= 5``. The best
+            # feasible point caps dim 0 at 5 (so the largest valid choice is 1) while
+            # dims 1 and 2 still reach their maxima 4 and 9.
+            nlc = lambda x: 5 - x[0]  # x[0] <= 5  # noqa: E731
+            candidates, _ = optimize_acqf_discrete_local_search(
+                acq_function=mock_acq_function,
+                q=1,
+                discrete_choices=discrete_choices,
+                raw_samples=1,
+                num_restarts=1,
+                nonlinear_inequality_constraints=[(nlc, True)],
+            )
+            # the returned candidate must satisfy the nonlinear constraint ...
+            self.assertLessEqual(candidates[0, 0].item(), 5)
+            # ... and be the constrained optimum
+            self.assertTrue(
+                torch.allclose(candidates[0], torch.tensor([1, 4, 9], **tkwargs))
+            )
 
     def test_optimize_acqf_discrete_local_search_return_acq_values(self):
         """Test that return_acq_values defaults to True and can be turned off."""
