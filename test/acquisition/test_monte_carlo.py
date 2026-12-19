@@ -494,18 +494,28 @@ class TestQUpperConfidenceBound(BotorchTestCase):
             self.assertEqual(res[1].item(), 0.0)
 
     def test_beta_prime(self, negate: bool = False) -> None:
-        acqf = self.acqf_class(
-            model=MockModel(
-                posterior=MockPosterior(
-                    samples=torch.zeros(2, 2, 1, device=self.device, dtype=torch.double)
-                )
-            ),
-            beta=1.96,
+        model = MockModel(
+            posterior=MockPosterior(
+                samples=torch.zeros(2, 2, 1, device=self.device, dtype=torch.double)
+            )
         )
-        expected_value = math.sqrt(1.96 * math.pi / 2)
-        if negate:
-            expected_value *= -1
-        self.assertEqual(acqf.beta_prime, expected_value)
+        for beta in (0.0, 1.96):
+            with self.subTest(beta=beta):
+                acqf = self.acqf_class(model=model, beta=beta)
+                expected_value = math.sqrt(beta * math.pi / 2)
+                if negate:
+                    expected_value *= -1
+                self.assertEqual(acqf.beta_prime, expected_value)
+
+    def test_invalid_beta(self) -> None:
+        samples = torch.zeros(1, 1, 1, device=self.device)
+        model = MockModel(MockPosterior(samples=samples))
+        for beta in (-1.0, float("nan")):
+            with (
+                self.subTest(beta=beta),
+                self.assertRaisesRegex(ValueError, "`beta` must be non-negative"),
+            ):
+                self.acqf_class(model=model, beta=beta)
 
     # TODO: Test different objectives (incl. constraints)
 
