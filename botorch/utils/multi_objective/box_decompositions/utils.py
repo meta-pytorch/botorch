@@ -178,14 +178,13 @@ def get_partition_bounds(Z: Tensor, U: Tensor, ref_point: Tensor) -> Tensor:
             bounding each hypercell.
     """
     bounds = torch.empty(2, U.shape[0], U.shape[-1], dtype=U.dtype, device=U.device)
-    for u_idx in range(U.shape[0]):
-        # z_1^1(u)
-        bounds[0, u_idx, 0] = Z[u_idx, 0, 0]
-        # z_1^r(u)
-        bounds[1, u_idx, 0] = ref_point[0]
-        for j in range(1, U.shape[-1]):
-            bounds[0, u_idx, j] = Z[u_idx, :j, j].max()
-            bounds[1, u_idx, j] = U[u_idx, j]
+    # z_1^1(u)
+    bounds[0, :, 0] = Z[:, 0, 0]
+    # z_1^r(u)
+    bounds[1, :, 0] = ref_point[0]
+    for j in range(1, U.shape[-1]):
+        bounds[0, :, j] = Z[:, :j, j].max(dim=-1).values
+        bounds[1, :, j] = U[:, j]
     # remove empty partitions
     # Note: the equality will evaluate as True if the lower and upper bound
     # are both (-inf), which could happen if the reference point is -inf.
@@ -215,6 +214,62 @@ def update_local_upper_bounds_incremental(
     for i in range(new_pareto_Y.shape[-2]):
         U, Z = compute_local_upper_bounds(U=U, Z=Z, z=new_pareto_Y[i])
     return U, Z
+
+
+def batch_update_local_upper_bounds_incremental(
+    new_pareto_Y: list[Tensor], U: Tensor, Z: Tensor
+) -> tuple[list[Tensor], list[Tensor]]:
+    r"""Compute the local upper bounds of several Pareto frontiers jointly.
+
+    This assumes minimization.
+
+    This is equivalent to calling ``update_local_upper_bounds_incremental`` once
+    per frontier, starting from the same ``U`` and ``Z``, but it adds the ``i``-th
+    point of every frontier in a single vectorized step.
+
+    Args:
+        new_pareto_Y: A list of ``n_b x m``-dim tensors of Pareto points, one per
+            frontier.
+        U: A ``1 x m``-dim tensor containing the initial local upper bound.
+        Z: A ``1 x m x m``-dim tensor containing the initial defining points.
+
+    Returns:
+        2-element tuple containing:
+
+        - A list of ``n'_b x m``-dim tensors of local upper bounds.
+        - A list of ``n'_b x m x m``-dim tensors containing the defining points.
+    """
+    num_batches, num_outcomes = len(new_pareto_Y), U.shape[-1]
+    # A padded point is infinite, so it is never below a local upper bound and
+    # adding it leaves that frontier unchanged.
+    points = torch.nn.utils.rnn.pad_sequence(
+        new_pareto_Y, batch_first=True, padding_value=float("inf")
+    )
+    batch_idx = torch.arange(num_batches, device=U.device)
+    U = U.expand(num_batches, -1)
+    Z = Z.expand(num_batches, -1, -1)
+    for i in range(points.shape[1]):
+        z = points[batch_idx, i]
+        z_dominates_U = (U > z).all(dim=-1)
+        A, A_Z, A_idx = U[z_dominates_U], Z[z_dominates_U], batch_idx[z_dominates_U]
+        z = z[z_dominates_U]
+        not_z_dominates_U = ~z_dominates_U
+        new_U, new_Z = [U[not_z_dominates_U]], [Z[not_z_dominates_U]]
+        new_idx = [batch_idx[not_z_dominates_U]]
+        for j in range(num_outcomes):
+            other = [k for k in range(num_outcomes) if k != j]
+            add_z = z[:, j] >= A_Z[:, other, j].max(dim=-1).values
+            u_j, Z_j, z_j = A[add_z], A_Z[add_z], z[add_z]
+            u_j[:, j] = z_j[:, j]
+            Z_j[:, j] = z_j
+            new_U.append(u_j)
+            new_Z.append(Z_j)
+            new_idx.append(A_idx[add_z])
+        U, Z, batch_idx = torch.cat(new_U), torch.cat(new_Z), torch.cat(new_idx)
+    # The stable sort keeps the order of the bounds within each frontier.
+    order = batch_idx.argsort(stable=True)
+    sizes = batch_idx.bincount(minlength=num_batches).tolist()
+    return list(U[order].split(sizes)), list(Z[order].split(sizes))
 
 
 def compute_non_dominated_hypercell_bounds_2d(

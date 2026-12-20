@@ -244,3 +244,36 @@ class TestNonDominatedPartitioning(BotorchTestCase):
             self.assertEqual(partitioning.compute_hypervolume().item(), 0)
 
             # TODO: test approximate decomposition
+
+    def test_from_outcomes_list(self) -> None:
+        for dtype, m in product((torch.float, torch.double), (2, 3, 4)):
+            tkwargs = {"dtype": dtype, "device": self.device}
+            ref_point = torch.zeros(m, **tkwargs)
+            # Fronts of different sizes, with ties, duplicates and no Pareto points.
+            Ys = [torch.randn(n, m, **tkwargs) + 0.5 for n in (1, 5, 12)]
+            Ys.append((4 * torch.rand(10, m, **tkwargs)).round() / 4)
+            Ys.append(Ys[1].repeat(2, 1))
+            Ys.append(-torch.ones(3, m, **tkwargs))
+            Ys.append(torch.empty(0, m, **tkwargs))
+            # Use enough fronts to need more than one chunk.
+            Ys = Ys * 6
+            actual = FastNondominatedPartitioning.from_outcomes_list(
+                ref_point=ref_point, Ys=Ys
+            )
+            self.assertEqual(len(actual), len(Ys))
+            new_Y = torch.rand(2, m, **tkwargs) + 0.5
+            for Y, bd in zip(Ys, actual):
+                expected = FastNondominatedPartitioning(ref_point=ref_point, Y=Y)
+                self.assertTrue(torch.equal(bd.pareto_Y, expected.pareto_Y))
+                for _ in range(2):
+                    self.assertTrue(
+                        torch.equal(bd.hypercell_bounds, expected.hypercell_bounds)
+                    )
+                    # The state must also support incremental updates.
+                    bd.update(new_Y)
+                    expected.update(new_Y)
+            # test that all fronts can be empty
+            bds = FastNondominatedPartitioning.from_outcomes_list(
+                ref_point=ref_point, Ys=[-torch.ones(3, m, **tkwargs)] * 2
+            )
+            self.assertEqual(bds[0].hypercell_bounds.shape, torch.Size([2, 1, m]))
