@@ -24,7 +24,7 @@ dependencies = [
     "typing_extensions",
     "pyre_extensions",
     "gpytorch>=1.15.2",
-    "linear_operator>=0.6.1",
+    "linear_operator>=0.6.2",
     "torch>=2.4",
     "scipy",
     "multipledispatch",
