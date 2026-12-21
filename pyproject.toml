@@ -40,9 +40,9 @@ pymoo = [
 # JAX/NumPyro are only needed to fit fully Bayesian models (e.g.
 # ``SaasFullyBayesianSingleTaskGP``), which run NUTS via NumPyro.
 fully_bayesian = [
-    "jax>=0.4.35,<0.10",
-    "jaxlib>=0.4.35,<0.10",
-    "numpyro>=0.18.0",
+    "jax>=0.7.0",
+    "jaxlib>=0.7.0",
+    "numpyro>=0.22.0",
 ]
 
 # pandas/pyarrow are only needed by the LCBench benchmark data loader in
