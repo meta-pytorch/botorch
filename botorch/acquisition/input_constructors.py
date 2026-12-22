@@ -1950,7 +1950,9 @@ def optimize_objective(
         optimizer_options: Table used to lookup keyword arguments for the optimizer.
         post_processing_func: A function that post-processes an optimization
             result appropriately (i.e. according to ``round-trip`` transformations).
-        batch_initial_conditions: A Tensor of initial values for the optimizer.
+        batch_initial_conditions: A ``(num_restarts, q, d)`` tensor of initial
+            values for the optimizer. See ``optimize_acqf`` for migration from
+            deprecated 2-D inputs.
         sequential: If False, uses joint optimization, otherwise uses sequential
             optimization.
 

@@ -148,8 +148,9 @@ def optimize_acqf_homotopy(
         post_processing_func: A function that post-processes an optimization
             result appropriately (i.e., according to ``round-trip``
             transformations).
-        batch_initial_conditions: A tensor to specify the initial conditions. Set
-            this if you do not want to use default initialization strategy.
+        batch_initial_conditions: A ``(num_restarts, 1, d)`` tensor of initial
+            conditions for the individual candidate optimizations. See
+            ``optimize_acqf`` for migration from deprecated 2-D inputs.
         gen_candidates: A callable for generating candidates (and their associated
             acquisition values) given a tensor of initial conditions and an
             acquisition function. Other common inputs include lower and upper bounds
