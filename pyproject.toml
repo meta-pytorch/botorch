@@ -52,6 +52,11 @@ lcbench = [
     "pyarrow",
 ]
 
+pfns = [
+    "pfns",
+    "requests",
+]
+
 test = [
     "botorch[fully_bayesian]",
     "botorch[lcbench]",
@@ -59,7 +64,6 @@ test = [
     "pytest-cov",
     "requests",
     "pymoo",
-    "pfns"
 ]
 
 dev = [
@@ -80,6 +84,7 @@ tutorials = [
     "memory_profiler",
     "papermill",
     "pykeops",
+    "requests",
     "torchvision",
     "mdformat",
     "pandas",
