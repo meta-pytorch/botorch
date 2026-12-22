@@ -5,7 +5,10 @@
 # LICENSE file in the root directory of this source tree.
 
 
+import builtins
 import os
+import sys
+from importlib.util import find_spec
 from logging import DEBUG, WARN
 from unittest.mock import MagicMock, mock_open, patch
 
@@ -25,8 +28,6 @@ from botorch_community.models.utils.prior_fitted_network import (
     ModelPaths,
 )
 from botorch_community.posteriors.riemann import MultivariateRiemannPosterior
-from pfns.model.transformer_config import CrossEntropyConfig, TransformerConfig
-from pfns.train import MainConfig, OptimizerConfig
 from torch import nn, Tensor
 
 
@@ -264,7 +265,31 @@ class TestPriorFittedNetwork(BotorchTestCase):
         self.assertEqual(captured["style"].shape[1:], style.shape)
         self.assertTrue(torch.equal(captured["style"][0], style))
 
+    def test_training_checkpoint_without_pfns(self):
+        original_import = builtins.__import__
+
+        def import_without_pfns(name, *args, **kwargs):
+            if name == "pfns.train":
+                raise ModuleNotFoundError("No module named 'pfns'", name="pfns")
+            return original_import(name, *args, **kwargs)
+
+        with (
+            patch("builtins.__import__", side_effect=import_without_pfns),
+            self.assertRaisesRegex(ImportError, r"botorch\[pfns\]"),
+        ):
+            PFNModel(
+                torch.rand(3, 2),
+                torch.rand(3, 1),
+                DummyPFN(),
+                load_training_checkpoint=True,
+            )
+
     def test_unpack_checkpoint(self):
+        if find_spec("pfns") is None:
+            self.skipTest("PFN checkpoint integration requires the pfns extra.")
+        from pfns.model.transformer_config import CrossEntropyConfig, TransformerConfig
+        from pfns.train import MainConfig, OptimizerConfig
+
         config = MainConfig(
             priors=[],
             optimizer=OptimizerConfig(
@@ -303,7 +328,36 @@ class TestPriorFittedNetwork(BotorchTestCase):
 
 
 class TestPriorFittedNetworkUtils(BotorchTestCase):
-    @patch("botorch_community.models.utils.prior_fitted_network.requests.get")
+    @patch(
+        "botorch_community.models.utils.prior_fitted_network.os.path.exists",
+        return_value=False,
+    )
+    @patch("botorch_community.models.utils.prior_fitted_network.os.makedirs")
+    def test_download_model_without_requests(self, _mock_makedirs, _mock_exists):
+        with (
+            patch.dict(sys.modules, {"requests": None}),
+            self.assertRaisesRegex(ImportError, "pip install requests"),
+        ):
+            download_model(ModelPaths.pfns4bo_hebo)
+
+    @patch(
+        "botorch_community.models.utils.prior_fitted_network.os.path.exists",
+        return_value=True,
+    )
+    @patch("botorch_community.models.utils.prior_fitted_network.os.makedirs")
+    @patch("botorch_community.models.utils.prior_fitted_network.torch.load")
+    def test_load_pretrained_model_without_pfns4bo(
+        self, mock_torch_load, _mock_makedirs, _mock_exists
+    ):
+        with (
+            patch.dict(sys.modules, {"pfns4bo": None}),
+            self.assertRaisesRegex(ImportError, "requires the `pfns4bo` package"),
+        ):
+            download_model(ModelPaths.pfns4bo_hebo)
+        mock_torch_load.assert_not_called()
+
+    @patch.dict(sys.modules, {"pfns4bo": MagicMock()})
+    @patch("requests.get")
     @patch("botorch_community.models.utils.prior_fitted_network.gzip.GzipFile")
     @patch("botorch_community.models.utils.prior_fitted_network.torch.load")
     @patch("botorch_community.models.utils.prior_fitted_network.torch.save")
@@ -356,6 +410,7 @@ class TestPriorFittedNetworkUtils(BotorchTestCase):
         )
         self.assertEqual(model.pfn, fake_model.to("cpu"))
 
+    @patch.dict(sys.modules, {"pfns4bo": MagicMock()})
     @patch("botorch_community.models.utils.prior_fitted_network.torch.load")
     @patch("botorch_community.models.utils.prior_fitted_network.os.path.exists")
     def test_download_model_cache_hit(self, mock_exists, mock_torch_load):
