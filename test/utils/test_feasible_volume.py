@@ -50,6 +50,22 @@ class TestFeasibleVolumeEstimates(BotorchTestCase):
                 feasible = outcome_constraints[0](samples) <= 0
                 self.assertEqual(p_outcome, feasible)
 
+    def test_outcome_feasibility_probability_multidimensional_batch(self):
+        points = torch.arange(6, device=self.device, dtype=torch.double)
+        for batch_shape in ((6,), (2, 3), (3, 2)):
+            X = points.reshape(*batch_shape, 1, 1)
+            model = MockModel(MockPosterior(samples=X))
+            for constraints, expected in (
+                ([lambda y: y[..., 0] - 6], 1.0),
+                ([lambda y: 1.5 - y[..., 0], lambda y: y[..., 0] - 4.5], 0.5),
+            ):
+                self.assertEqual(
+                    get_outcome_feasibility_probability(
+                        model, X, constraints, nsample_outcome=2, seed=0
+                    ),
+                    expected,
+                )
+
     def test_estimate_feasible_volume(self):
         for dtype in (torch.float, torch.double):
             for samples in (

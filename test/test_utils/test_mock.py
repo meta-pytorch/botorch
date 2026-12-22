@@ -72,7 +72,7 @@ class TestMock(BotorchTestCase):
                     bounds=torch.tensor([[-2.0], [2.0]]),
                     q=1,
                     num_restarts=32,
-                    batch_initial_conditions=torch.tensor([[0.0]]),
+                    batch_initial_conditions=torch.tensor([[[0.0]]]),
                 )
             self.assertLess(value.item(), 0.99)
 
