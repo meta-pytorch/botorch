@@ -241,9 +241,7 @@ def batch_update_local_upper_bounds_incremental(
     U = U.expand(num_batches, -1)
     Z = Z.expand(num_batches, -1, -1)
     for i in range(points.shape[1]):
-        U, Z, parents = _split_local_upper_bounds(
-            U=U, Z=Z, z=points[batch_idx, i]
-        )
+        U, Z, parents = _split_local_upper_bounds(U=U, Z=Z, z=points[batch_idx, i])
         batch_idx = batch_idx.index_select(0, parents)
     # The stable sort keeps the order of the bounds within each frontier.
     order = batch_idx.argsort(stable=True)
