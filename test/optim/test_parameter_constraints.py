@@ -846,20 +846,27 @@ class TestBatchedConstraints(BotorchTestCase):
 
         self.assertEqual(make_batched_linear_constraints(q=q, d=d), [])
 
-    def test_make_batched_linear_constraints_two_sided(self):
-        # Constraints with two finite sides are split into two inequalities.
-        lc = LinearConstraint(
-            sparse.coo_array(np.array([[1.0, 0.0, 0.0, 0.0]])), lb=[-1.0], ub=[2.0]
+    def test_make_batched_linear_constraints_unbounded_inequality(self):
+        unconstrained = (torch.tensor([0]), torch.tensor([1.0]), -np.inf)
+        self.assertEqual(
+            make_batched_linear_constraints(
+                q=1, d=2, inequality_constraints=[unconstrained]
+            ),
+            [],
         )
-        with mock.patch(
-            "botorch.optim.parameter_constraints.make_scipy_linear_constraints",
-            return_value=[lc],
-        ):
-            constraints = make_batched_linear_constraints(q=1, d=4)
-        X = np.array([[0.5, 0, 0, 0], [3.0, 0, 0, 0]])
-        values = np.concatenate([c["fun"](X)[0] for c in constraints], axis=1)
-        self.assertAllClose(values, np.array([[1.5, 1.5], [4.0, -1.0]]))
-        self.assertTrue(all(c["type"] == "ineq" for c in constraints))
+        (constraint,) = make_batched_linear_constraints(
+            q=1,
+            d=2,
+            inequality_constraints=[
+                unconstrained,
+                (torch.tensor([1]), torch.tensor([1.0]), 0.25),
+            ],
+        )
+        X = np.array([[0.5, 0.0], [3.0, 0.5]])
+        values, jac = constraint["fun"](X)
+        self.assertEqual(constraint["type"], "ineq")
+        self.assertAllClose(values, np.array([[-0.25], [0.25]]))
+        self.assertAllClose(jac, np.array([[[0.0, 1.0]], [[0.0, 1.0]]]))
 
     def test_make_batched_nonlinear_inequality_constraints(self):
         k, q, d = 3, 2, 3

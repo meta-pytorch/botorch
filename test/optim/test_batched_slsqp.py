@@ -8,7 +8,11 @@ import io
 from contextlib import redirect_stdout
 
 import numpy as np
-from botorch.optim.batched_slsqp import _minimize_slsqp_batched, fmin_slsqp_batched
+from botorch.optim.batched_slsqp import (
+    _minimize_slsqp_batched,
+    fmin_slsqp_batched,
+    uses_c_implementation,
+)
 from botorch.utils.testing import BotorchTestCase
 from scipy.optimize import minimize
 
@@ -49,8 +53,10 @@ class TestBatchedSLSQP(BotorchTestCase):
         for result in results:
             self.assertTrue(result["success"])
             self.assertEqual(result["status"], 0)
-            # no constraints, no multipliers
-            self.assertEqual(len(result["multipliers"]), 0)
+            if uses_c_implementation:
+                self.assertEqual(len(result["multipliers"]), 0)
+            else:
+                self.assertIsNone(result["multipliers"])
 
     def test_with_bounds(self):
         """Test optimization with bounds."""
@@ -74,38 +80,22 @@ class TestBatchedSLSQP(BotorchTestCase):
                 for result in results:
                     self.assertTrue(result["success"])
 
-    def test_multidimensional(self):
-        """Test optimization with multidimensional input."""
-
-        # f(x) = sum((x - [1, 2, 3])^2)
-        def func(x):
-            target = np.array([1.0, 2.0, 3.0])
-            return np.sum((x - target) ** 2, axis=1), 2 * (x - target)
-
-        x0 = np.arange(1, 13, dtype=float).reshape(4, 3)
-        xs, fs, results = fmin_slsqp_batched(func, x0)
-
-        self.assertEqual(xs.shape, (4, 3))
-        self.assertEqual(fs.shape, (4,))
-        self.assertTrue(np.allclose(xs, [1.0, 2.0, 3.0], atol=1e-5))
-        self.assertTrue(np.allclose(fs, 0.0, atol=1e-5))
-
     def test_pass_batch_indices(self):
         """Test that batch_indices index into the original batch."""
         indices = []
 
         def func(x, batch_indices):
             indices.append(batch_indices)
-            # each row has a different optimum, so the rows finish at different
-            # times and the batch shrinks
             target = np.array(batch_indices, dtype=float)[:, None]
             return np.sum((x - target) ** 2, axis=1), 2 * (x - target)
 
-        x0 = np.array([[5.0], [5.0], [5.0]])
-        xs, _, _ = fmin_slsqp_batched(func, x0, pass_batch_indices=True)
+        # The middle row starts at its optimum and drops out first.
+        x0 = np.array([[5.0], [1.0], [5.0]])
+        xs, _, _ = fmin_slsqp_batched(func=func, x0=x0, pass_batch_indices=True)
 
         self.assertTrue(np.allclose(xs, [[0.0], [1.0], [2.0]], atol=1e-5))
         self.assertEqual(indices[0], [0, 1, 2])
+        self.assertIn([0, 2], indices)
         for ind in indices:
             self.assertIsInstance(ind, list)
             self.assertEqual(ind, sorted(set(ind)))
@@ -199,17 +189,6 @@ class TestBatchedSLSQP(BotorchTestCase):
             self.assertEqual(result["message"], "Iteration limit reached")
             self.assertEqual(result["nit"], 1)
 
-    def test_ftol(self):
-        """Test the ftol parameter."""
-        func = self.quadratic_toy_func
-        x0 = np.array([[1.0], [2.0], [3.0]])
-
-        # Run optimization with very strict ftol
-        xs, fs, _ = fmin_slsqp_batched(func, x0, ftol=1e-15)
-
-        self.assertTrue(np.allclose(xs, 0.0, atol=1e-7))
-        self.assertTrue(np.allclose(fs, 0.0, atol=1e-14))
-
     def test_tol(self):
         """Test that ``tol`` is an alias for ``ftol``, which takes precedence."""
         func = self.quadratic_toy_func
@@ -298,6 +277,21 @@ class TestBatchedSLSQP(BotorchTestCase):
                 self.quadratic_toy_func, np.array([[1.0]]), not_an_option=1
             )
 
+    def test_invalid_constraint_type(self) -> None:
+        for constraint, error, message in (
+            ({"type": "inequality"}, ValueError, "Unknown constraint type"),
+            ({"type": 1}, TypeError, "Constraint's type must be a string"),
+            ({}, KeyError, "Constraint 0 has no type defined"),
+            (1, TypeError, "Constraints must be defined using a dictionary"),
+        ):
+            with self.subTest(constraint=constraint):
+                with self.assertRaisesRegex(error, message):
+                    fmin_slsqp_batched(
+                        func=self.quadratic_toy_func,
+                        x0=np.array([[1.0]]),
+                        constraints=[constraint],
+                    )
+
     def test_matches_scipy_with_constraints(self):
         # Every row has to behave exactly like an independent call to scipy,
         # for linear and nonlinear, equality and inequality constraints.
@@ -307,6 +301,7 @@ class TestBatchedSLSQP(BotorchTestCase):
         x0 = rng.uniform(0, 0.2, (b, n))
         x0[:, 1] = x0[:, 0]
         bounds = [(0, 1.5)] * n
+        radius_squared = 0.35
 
         def func(x, batch_indices):
             t = targets[batch_indices]
@@ -320,12 +315,12 @@ class TestBatchedSLSQP(BotorchTestCase):
             return x[:, :1] - x[:, 1:2], jac
 
         def nonlin(x):
-            return 2 - (x**2).sum(1, keepdims=True), -2 * x[:, None, :]
+            return radius_squared - (x**2).sum(1, keepdims=True), -2 * x[:, None, :]
 
         constraints = [
             {"type": "ineq", "fun": nonlin},
             {"type": "ineq", "fun": lin},
-            {"type": "eq", "fun": eq},
+            {"type": "EQ", "fun": eq},
         ]
         xs, fs, results = fmin_slsqp_batched(
             func,
@@ -334,10 +329,15 @@ class TestBatchedSLSQP(BotorchTestCase):
             constraints=constraints,
             pass_batch_indices=True,
         )
+        self.assertEqual(xs.shape, (b, n))
+        self.assertEqual(fs.shape, (b,))
+        self.assertTrue(
+            np.isclose((xs**2).sum(axis=1), radius_squared, atol=1e-6).any()
+        )
         scipy_constraints = [
             {
                 "type": "ineq",
-                "fun": lambda x: 2 - (x**2).sum(),
+                "fun": lambda x: radius_squared - (x**2).sum(),
                 "jac": lambda x: -2 * x,
             },
             {
@@ -361,6 +361,7 @@ class TestBatchedSLSQP(BotorchTestCase):
                 constraints=scipy_constraints,
             )
             self.assertAllClose(xs[i], ref.x, atol=1e-6)
+            self.assertAlmostEqual(fs[i], ref.fun, places=6)
             self.assertEqual(results[i]["nit"], ref.nit)
             self.assertEqual(results[i]["status"], ref.status)
             if "multipliers" in ref:  # scipy >= 1.16
@@ -369,37 +370,17 @@ class TestBatchedSLSQP(BotorchTestCase):
             self.assertLessEqual(xs[i].sum(), 1 + 1e-6)
             self.assertAlmostEqual(xs[i, 0], xs[i, 1], places=6)
 
-    def test_rows_are_independent(self):
-        # Optimizing a row together with others gives the same result as alone.
-        x0 = np.array([[0.9, 0.9], [0.1, 0.0], [3.0, -2.0]])
-        constraints = [{"type": "ineq", "fun": self.sum_constraint}]
-        xs, _, _ = fmin_slsqp_batched(
-            self.quadratic_toy_func, x0, constraints=constraints
-        )
-        for i in range(len(x0)):
-            xs_i, _, _ = fmin_slsqp_batched(
-                self.quadratic_toy_func, x0[i : i + 1], constraints=constraints
-            )
-            self.assertAllClose(xs[i], xs_i[0], atol=1e-9)
-        # The constrained optimum of min |x|^2 s.t. x_0 + x_1 >= 1.
-        self.assertAllClose(xs, np.full((3, 2), 0.5), atol=1e-5)
-
     def test_infeasible_constraints_fail_per_row(self):
-        # Contradicting constraints (x >= 1 and x <= 0) are not solvable, the
-        # failure is reported for the row.
-        def lower(x):
-            return x - 1, np.ones((len(x), 1, 1))
+        # The first row is infeasible with a zero constraint gradient at its start.
+        # The second row can still converge to the feasible optimum.
+        def outside_unit_interval(x):
+            return x**2 - 1, 2 * x[:, :, None]
 
-        def upper(x):
-            return -x, -np.ones((len(x), 1, 1))
-
-        _, _, results = fmin_slsqp_batched(
-            self.quadratic_toy_func,
-            np.array([[0.5], [0.2]]),
-            constraints=[
-                {"type": "ineq", "fun": lower},
-                {"type": "ineq", "fun": upper},
-            ],
+        xs, _, results = fmin_slsqp_batched(
+            func=self.quadratic_toy_func,
+            x0=np.array([[0.0], [2.0]]),
+            constraints=[{"type": "ineq", "fun": outside_unit_interval}],
         )
-        for result in results:
-            self.assertFalse(result["success"])
+        self.assertFalse(results[0]["success"])
+        self.assertTrue(results[1]["success"])
+        self.assertAllClose(xs[1], np.array([1.0]), atol=1e-6)

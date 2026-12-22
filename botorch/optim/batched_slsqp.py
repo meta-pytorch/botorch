@@ -227,7 +227,7 @@ class OptimState:
             self.c = np.zeros(m)
             # scalar state variables are modified in-place by the core
             self.acc = np.array(ftol, float)
-            self.majiter = np.array(maxiter, int)
+            self.majiter = np.array(maxiter - 1, int)
             self.mode_arr = np.array(0, int)
             self.scalars = [np.array(0, float) for _ in range(10)]  # alpha ... tol
             self.int_scalars = [np.array(0, int) for _ in range(8)]  # iexact ... n3
@@ -475,9 +475,19 @@ def _minimize_slsqp_batched(
     def clip(x: np.ndarray) -> np.ndarray:
         return np.clip(x, lo, hi)
 
-    # equality constraints first, as the core expects
-    eq_funs = [c["fun"] for c in constraints if c["type"].lower() == "eq"]
-    ineq_funs = [c["fun"] for c in constraints if c["type"].lower() == "ineq"]
+    constraint_funs: dict[str, list[Callable]] = {"eq": [], "ineq": []}
+    for i, constraint in enumerate(constraints):
+        try:
+            constraint_type = constraint["type"].lower()
+        except KeyError as e:
+            raise KeyError(f"Constraint {i} has no type defined.") from e
+        except TypeError as e:
+            raise TypeError("Constraints must be defined using a dictionary.") from e
+        except AttributeError as e:
+            raise TypeError("Constraint's type must be a string.") from e
+        if constraint_type not in constraint_funs:
+            raise ValueError(f"Unknown constraint type '{constraint['type']}'.")
+        constraint_funs[constraint_type].append(constraint["fun"])
 
     def func_and_grad_and_constraints(
         X: np.ndarray, batch_indices: list[int]
@@ -488,8 +498,9 @@ def _minimize_slsqp_batched(
         else:
             f, g = fun(X)
         k = len(X)
-        outs_eq = [cfun(X) for cfun in eq_funs]
-        outs = outs_eq + [cfun(X) for cfun in ineq_funs]
+        # The core expects equality constraints first.
+        outs_eq = [cfun(X) for cfun in constraint_funs["eq"]]
+        outs = outs_eq + [cfun(X) for cfun in constraint_funs["ineq"]]
         c = np.concatenate(
             [np.zeros((k, 0))] + [np.reshape(o[0], (k, -1)) for o in outs], axis=1
         )

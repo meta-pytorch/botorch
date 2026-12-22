@@ -19,7 +19,7 @@ from botorch.exceptions.errors import OptimizationGradientError, UnsupportedErro
 from botorch.exceptions.warnings import OptimizationWarning
 from botorch.fit import fit_gpytorch_mll
 from botorch.generation.gen import (
-    _get_method_and_reasons_against_fast_path,
+    _get_scipy_optimizer_settings,
     gen_candidates_scipy,
     gen_candidates_torch,
     get_best_candidates,
@@ -631,6 +631,51 @@ class TestBatchedSLSQP(BotorchTestCase):
         self.assertTrue((cands[..., 0] + cands[..., 1] <= 1 + 1e-6).all())
         self.assertAllClose(cands[:, 0, 2], cands[:, 1, 2], atol=1e-6)
 
+    def test_broadcastable_bounds(self):
+        lower = torch.tensor(0.0, **self.tkwargs)
+        upper = torch.tensor([[0.7, 1.5, 1.5], [1.5, 1.5, 0.15]], **self.tkwargs)
+        ics = torch.minimum(self.ics, upper)
+        constraints = [(torch.tensor([0]), torch.ones(1, **self.tkwargs), 0.0)]
+        for fixed_features in (None, {1: 0.3}):
+            with self.subTest(fixed_features=fixed_features):
+                candidates, _ = self._gen(
+                    ics=ics,
+                    lower_bounds=lower,
+                    upper_bounds=upper,
+                    inequality_constraints=constraints,
+                    fixed_features=fixed_features,
+                    options={
+                        "ftol": 1e-12,
+                        "max_optimization_problem_aggregation_size": 1,
+                    },
+                    use_parallel_mode=True,
+                )
+                expected = torch.minimum(self.target, upper).expand_as(ics).clone()
+                if fixed_features:
+                    expected[..., 1] = 0.3
+                self.assertAllClose(candidates, expected, atol=1e-6)
+
+    def test_restart_specific_bounds_use_scipy(self):
+        upper = torch.full_like(self.ics, 1.5)
+        upper[0, 0, 0] = 0.7
+        constraints = [(torch.tensor([0]), torch.ones(1, **self.tkwargs), 0.0)]
+        with mock.patch("botorch.generation.gen.fmin_slsqp_batched") as mock_batched:
+            candidates, _ = self._gen(
+                upper_bounds=upper,
+                inequality_constraints=constraints,
+                options={"ftol": 1e-12},
+            )
+        mock_batched.assert_not_called()
+        self.assertAllClose(candidates, torch.minimum(self.target, upper), atol=1e-6)
+        with self.assertRaisesRegex(
+            NotImplementedError, "need shared bounds across restarts"
+        ):
+            self._gen(
+                upper_bounds=upper,
+                inequality_constraints=constraints,
+                use_parallel_mode=True,
+            )
+
     def test_nonlinear_constraints(self):
         def intra(x):  # a point has to be in the ball around 0
             return 1.5 - (x**2).sum(dim=-1)
@@ -714,26 +759,12 @@ class TestBatchedSLSQP(BotorchTestCase):
             self._gen(options={"method": "L-BFGS-B"})
             self.assertEqual(mock_batched.call_count, 1)
 
-        for kwargs, reason in (
-            ({"timeout_sec": 10.0}, "timeout_sec"),
-            ({"options": {"eps": 1e-8}}, "are not accepted"),
-            ({"options": {"with_grad": False}}, "with_grad=False"),
-            (
-                {"fixed_features": {1: torch.tensor([0.1] * self.b, **self.tkwargs)}},
-                "fixed_features are batch shaped",
-            ),
-        ):
-            with self.subTest(reason=reason):
-                with self.assertRaisesRegex(
-                    NotImplementedError,
-                    "Not using the parallel implementation of l-bfgs-b or slsqp"
-                    f".*{reason}",
-                ):
-                    self._gen(
-                        inequality_constraints=ineq, use_parallel_mode=True, **kwargs
-                    )
+        with self.assertRaisesRegex(NotImplementedError, "timeout_sec"):
+            self._gen(
+                inequality_constraints=ineq, use_parallel_mode=True, timeout_sec=10.0
+            )
 
-    def test_get_method_and_reasons_against_fast_path(self):
+    def test_get_scipy_optimizer_settings(self):
         ineq = [(torch.tensor([1, 2]), torch.ones(2), 1.0)]
         inter_point_eq = [(torch.tensor([[0, 1], [1, 2]]), torch.ones(2), 1.0)]
         nonlin = [(lambda x: x.sum(), True)]
@@ -748,7 +779,7 @@ class TestBatchedSLSQP(BotorchTestCase):
                 "nonlinear_inequality_constraints": None,
                 **kwargs,
             }
-            method, why_not_fast_path = _get_method_and_reasons_against_fast_path(
+            method, _, why_not_fast_path = _get_scipy_optimizer_settings(
                 options=options or {}, **kwargs
             )
             return method == "SLSQP" and not why_not_fast_path

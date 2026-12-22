@@ -781,31 +781,32 @@ def make_batched_linear_constraints(
         ``"eq"``) and ``"fun"``. ``fun`` maps an array of shape ``k x (q*d)`` to
         the tuple (values ``k x m``, Jacobians ``k x m x (q*d)``).
     """
-    result = []
-    for lc in make_scipy_linear_constraints(
+    linear_constraints = make_scipy_linear_constraints(
         shapeX=torch.Size([1, q, d]),
         inequality_constraints=inequality_constraints,
         equality_constraints=equality_constraints,
-    ):
-        A = lc.A.toarray() if sparse.issparse(lc.A) else np.asarray(lc.A)
-        lb = np.broadcast_to(np.asarray(lc.lb, dtype=float), (A.shape[0],))
-        ub = np.broadcast_to(np.asarray(lc.ub, dtype=float), (A.shape[0],))
-        is_eq = lb == ub
-        # constraints are of the form ``lb <= A x <= ub``, we express them as
-        # ``c(x) >= 0`` (or ``c(x) == 0``).
-        parts = [
-            ("eq", A[is_eq], lb[is_eq]),
-            ("ineq", A[~is_eq & np.isfinite(lb)], lb[~is_eq & np.isfinite(lb)]),
-            ("ineq", -A[~is_eq & np.isfinite(ub)], -ub[~is_eq & np.isfinite(ub)]),
-        ]
-        for type_, A_, rhs in parts:
-            if A_.shape[0] == 0:
-                continue
+    )
+    # The builder emits the inequality block first, then the equality block.
+    constraint_types = [
+        kind
+        for kind, terms in (
+            ("ineq", inequality_constraints),
+            ("eq", equality_constraints),
+        )
+        if terms
+    ]
+    result = []
+    for kind, lc in zip(constraint_types, linear_constraints, strict=True):
+        A, rhs = lc.A.toarray(), lc.lb
+        if kind == "ineq" and (unbounded := np.isneginf(rhs)).any():
+            A, rhs = A[~unbounded], rhs[~unbounded]
+        if rhs.size == 0:
+            continue
 
-            def fun(X: np.ndarray, A_=A_, rhs=rhs) -> tuple[np.ndarray, np.ndarray]:
-                return X @ A_.T - rhs, np.broadcast_to(A_, (len(X), *A_.shape))
+        def fun(X: np.ndarray, A=A, rhs=rhs) -> tuple[np.ndarray, np.ndarray]:
+            return X @ A.T - rhs, np.broadcast_to(A, (len(X), *A.shape))
 
-            result.append({"type": type_, "fun": fun})
+        result.append({"type": kind, "fun": fun})
     return result
 
 

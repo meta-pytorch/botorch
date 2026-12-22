@@ -165,8 +165,7 @@ class TestCombineInitialConditions(BotorchTestCase):
 # Several tests below exercise the stacked implementation, e.g., by mocking
 # ``minimize_with_timeout``. Batched SLSQP is disabled for these.
 _DISABLE_BATCHED_SLSQP = mock.patch(
-    "botorch.generation.gen.get_reasons_against_fast_path",
-    new=lambda **kwargs: ["disabled in this test"],
+    "botorch.generation.gen._BATCHED_SCIPY_SUPPORTED", False
 )
 
 
@@ -388,6 +387,24 @@ class TestOptimizeAcqf(BotorchTestCase):
         self.assertIsNone(acq_vals_no_acq)
         self.assertIsNotNone(candidates_no_acq)
         self.assertEqual(candidates_no_acq.shape, (q, 3))
+
+        # A custom generator may return one scalar per restart.
+        mock_gen_candidates_scipy.side_effect = list(
+            zip(mock_candidates.split(1), mock_acq_values)
+        )
+        candidates_all, acq_vals_all = optimize_acqf(
+            acq_function=mock_acq_function,
+            bounds=bounds,
+            q=q,
+            num_restarts=num_restarts,
+            raw_samples=raw_samples,
+            options={"batch_limit": 1},
+            gen_candidates=mock_gen_candidates_scipy,
+            return_best_only=False,
+        )
+        torch.testing.assert_close(candidates_all, mock_candidates)
+        torch.testing.assert_close(acq_vals_all, mock_acq_values)
+        mock_gen_candidates_scipy.side_effect = None
 
         # All features fixed path: return_acq_values=True returns acq values
         fixed_all = {0: 0.1, 1: 0.2, 2: 0.3}
@@ -1427,9 +1444,6 @@ class TestOptimizeAcqf(BotorchTestCase):
                 )
 
     def test_optimize_acqf_nonlinear_constraints_batched(self):
-        # All restarts are optimized at once by default with batched SLSQP, even
-        # with nonlinear constraints. This is different from the stacked
-        # implementation, which needs ``batch_limit=1``.
         for dtype in (torch.float, torch.double):
             tkwargs = {"device": self.device, "dtype": dtype}
             target = torch.tensor([1.0, 1.0, 2.0], **tkwargs)
@@ -1444,41 +1458,37 @@ class TestOptimizeAcqf(BotorchTestCase):
                 torch.manual_seed(0)
                 ics = 0.5 * torch.rand(6, 1, 3, **tkwargs)
 
-            calls = []
-
-            def gen_candidates(*args, **kwargs):
-                calls.append(args[0].shape)
-                return gen_candidates_scipy(*args, **kwargs)
-
-            def optimize(**kwargs):
-                # patch the name used for the default batch limit
-                with mock.patch(
-                    "botorch.optim.optimize.gen_candidates_scipy", gen_candidates
+            for batch_options, timeout_sec, chunk_sizes in (
+                ({}, None, [6]),
+                ({"batch_limit": 2}, None, [2, 2, 2]),
+                ({}, 100.0, [1] * 6),
+            ):
+                with (
+                    self.subTest(
+                        dtype=dtype, options=batch_options, timeout=timeout_sec
+                    ),
+                    mock.patch(
+                        "botorch.optim.optimize.gen_candidates_scipy",
+                        wraps=gen_candidates_scipy,
+                    ) as gen_candidates,
                 ):
-                    return optimize_acqf(
+                    candidates, _ = optimize_acqf(
                         acq_function=NegSquaredDistanceAcquisitionFunction(target),
                         bounds=bounds,
                         q=1,
                         nonlinear_inequality_constraints=[(nlc, True)],
                         batch_initial_conditions=ics,
                         num_restarts=6,
-                        gen_candidates=gen_candidates,
-                        options={"maxiter": 200},
-                        **kwargs,
+                        options={"maxiter": 200, **batch_options},
+                        timeout_sec=timeout_sec,
                     )
-
-            candidates, _ = optimize()
-            self.assertEqual(calls, [torch.Size([6, 1, 3])])
-            self.assertGreaterEqual(nlc(candidates).item(), -1e-5)
-            # the projection of the target onto the ball
-            self.assertAllClose(
-                candidates, 2 * target.unsqueeze(0) / target.norm(), atol=1e-3
-            )
-
-            # ... but ``batch_limit=1`` is used when batching is not possible
-            calls.clear()
-            optimize(timeout_sec=100)
-            self.assertEqual(len(calls), 6)
+                    self.assertEqual(
+                        [call.args[0].shape for call in gen_candidates.call_args_list],
+                        [torch.Size([n, 1, 3]) for n in chunk_sizes],
+                    )
+                    self.assertAllClose(
+                        candidates, 2 * target.unsqueeze(0) / target.norm(), atol=1e-3
+                    )
 
     def test_optimize_acqf_nonlinear_constraints_with_fixed_features(self):
         # Regression test for

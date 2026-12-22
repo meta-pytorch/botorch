@@ -128,13 +128,10 @@ def optimize_acqf_homotopy(
             inter-point). For more information on intra-point vs inter-point
             constraints, see the docstring of the ``inequality_constraints`` argument to
             ``optimize_acqf()``. The constraints will later be passed to the scipy
-            solver. You need to pass in ``batch_initial_conditions`` in this case.
-            All restarts are optimized at once with the batched SLSQP
-            implementation of ``gen_candidates_scipy`` if possible (see
-            ``botorch.generation.gen.get_reasons_against_fast_path``). Otherwise,
-            e.g. with a ``timeout_sec`` or batch-shaped ``fixed_features``,
-            ``batch_limit`` has to be 1, which will be done automatically if not
-            specified in ``options``.
+            solver. Supply ``batch_initial_conditions`` or an ``ic_generator``.
+            Batched SLSQP can optimize multiple restarts per call to
+            ``gen_candidates_scipy``, up to ``batch_limit``. When batched SLSQP is
+            unavailable, the optimizer defaults to ``batch_limit=1``.
         fixed_features: A map ``{feature_index: value}`` for features that should
             be fixed to a particular value during generation. Used with
             ``optimize_acqf`` or ``optimize_acqf_mixed_alternating``.
@@ -151,9 +148,10 @@ def optimize_acqf_homotopy(
         post_processing_func: A function that post-processes an optimization
             result appropriately (i.e., according to ``round-trip``
             transformations).
-        batch_initial_conditions: A ``(num_restarts, 1, d)`` tensor of initial
-            conditions for the individual candidate optimizations. See
-            ``optimize_acqf`` for migration from deprecated 2-D inputs.
+        batch_initial_conditions: Optional warm starts for ``optimize_acqf`` and
+            ``optimize_acqf_mixed`` of shape ``b x 1 x d``, where ``b`` is the
+            number of supplied restarts. See ``optimize_acqf`` for migration from
+            deprecated 2-D inputs.
         gen_candidates: A callable for generating candidates (and their associated
             acquisition values) given a tensor of initial conditions and an
             acquisition function. Other common inputs include lower and upper bounds
@@ -163,9 +161,9 @@ def optimize_acqf_homotopy(
         ic_generator: Function for generating initial conditions. Not needed when
             ``batch_initial_conditions`` are provided. Defaults to
             ``gen_one_shot_kg_initial_conditions`` for ``qKnowledgeGradient``
-            acquisition
-            functions and ``gen_batch_initial_conditions`` otherwise. Must be specified
-            for nonlinear inequality constraints.
+            acquisition functions and ``gen_batch_initial_conditions`` otherwise.
+            Supply an initializer for nonlinear inequality constraints when
+            generating the initial conditions.
         timeout_sec: Max amount of time optimization can run for.
         retry_on_optimization_warning: Whether to retry candidate generation with a new
             set of initial conditions when it fails with an ``OptimizationWarning``.
