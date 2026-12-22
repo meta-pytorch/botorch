@@ -250,7 +250,9 @@ class TestNonDominatedPartitioning(BotorchTestCase):
             tkwargs = {"dtype": dtype, "device": self.device}
             ref_point = torch.zeros(m, **tkwargs)
             # Fronts of different sizes, with ties, duplicates and no Pareto points.
-            Ys = [torch.randn(n, m, **tkwargs) + 0.5 for n in (1, 5, 12)]
+            point = torch.arange(2, m + 2, **tkwargs)
+            pair = torch.stack([point, point.flip(-1)])
+            Ys = [pair, *(torch.randn(n, m, **tkwargs) + 0.5 for n in (5, 12))]
             Ys.append((4 * torch.rand(10, m, **tkwargs)).round() / 4)
             Ys.append(Ys[1].repeat(2, 1))
             Ys.append(-torch.ones(3, m, **tkwargs))
@@ -261,6 +263,9 @@ class TestNonDominatedPartitioning(BotorchTestCase):
                 ref_point=ref_point, Ys=Ys
             )
             self.assertEqual(len(actual), len(Ys))
+            # Two boxes from zero, with their overlap counted once.
+            volume = pair.prod(dim=-1).sum() - pair.amin(dim=0).prod()
+            self.assertEqual(actual[0].compute_hypervolume(), volume)
             new_Y = torch.rand(2, m, **tkwargs) + 0.5
             for Y, bd in zip(Ys, actual):
                 expected = FastNondominatedPartitioning(ref_point=ref_point, Y=Y)

@@ -435,8 +435,9 @@ class FastNondominatedPartitioning(FastPartitioning):
             )
             for p, U, Z, U2, Z2 in zip(chunk, Us, Zs, U2s, Z2s):
                 p.register_buffer("_U", U)
-                p._Z, p._U2, p._Z2 = Z, U2, Z2
-                p._set_cell_bounds_from_local_upper_bounds()
+                p._Z = Z
+                p._set_cell_bounds_from_local_upper_bounds(U=U2, Z=Z2)
+            del U2s, Z2s, U2, Z2
         return partitionings
 
     def _get_single_cell(self) -> None:
@@ -464,11 +465,11 @@ class FastNondominatedPartitioning(FastPartitioning):
             Z2[0, j, j] = U2[0, j]
         return U2, Z2
 
-    def _set_cell_bounds_from_local_upper_bounds(self) -> None:
+    def _set_cell_bounds_from_local_upper_bounds(self, U: Tensor, Z: Tensor) -> None:
         r"""Set the cell bounds given the solution of the second problem."""
         self.hypercell_bounds = get_partition_bounds(
-            Z=self._Z2,
-            U=self._U2,
+            Z=Z,
+            U=U,
             ref_point=torch.full_like(self._neg_ref_point, float("inf")),
         )
 
@@ -487,10 +488,10 @@ class FastNondominatedPartitioning(FastPartitioning):
         U2, Z2 = self._get_initial_local_upper_bounds_2()
         # incrementally update local upper bounds and defining points
         # for each new Pareto point
-        self._U2, self._Z2 = update_local_upper_bounds_incremental(
+        U2, Z2 = update_local_upper_bounds_incremental(
             new_pareto_Y=-self._U, U=U2, Z=Z2
         )
-        self._set_cell_bounds_from_local_upper_bounds()
+        self._set_cell_bounds_from_local_upper_bounds(U=U2, Z=Z2)
 
     def _partition_space_2d(self) -> None:
         r"""Partition the non-dominated space into disjoint hypercells.
