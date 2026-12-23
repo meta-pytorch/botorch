@@ -798,17 +798,16 @@ def optimize_acqf(
             values conditional on having observed candidates ``0,1,...,i-1``.
 
     Example:
+        >>> qLogEI = qLogExpectedImprovement(model, best_f=0.2)
+        >>> bounds = torch.tensor([[0.], [1.]])
         >>> # generate ``q=2`` candidates jointly using 20 random restarts
         >>> # and 512 raw samples
-        >>> candidates, acq_value = optimize_acqf(qEI, bounds, 2, 20, 512)
-
-        >>> generate ``q=3`` candidates sequentially using 15 random restarts
+        >>> candidates, acq_value = optimize_acqf(qLogEI, bounds, 2, 20, 512)
+        >>> # generate ``q=3`` candidates sequentially using 15 random restarts
         >>> # and 256 raw samples
-        >>> qEI = qExpectedImprovement(model, best_f=0.2)
-        >>> bounds = torch.tensor([[0.], [1.]])
         >>> candidates, acq_value_list = optimize_acqf(
-        >>>     qEI, bounds, 3, 15, 256, sequential=True
-        >>> )
+        ...     qLogEI, bounds, 3, 15, 256, sequential=True
+        ... )
     """
     # using a default of None simplifies unit testing
     if gen_candidates is None:
@@ -950,14 +949,13 @@ def optimize_acqf_cyclic(
             Returns ``None`` if ``return_acq_values=False``
 
     Example:
-        >>> # generate ``q=3`` candidates cyclically using 15 random restarts
+        >>> # generate ``q=3`` candidates cyclically using 15 random restarts,
         >>> # 256 raw samples, and 4 cycles
-        >>>
-        >>> qEI = qExpectedImprovement(model, best_f=0.2)
+        >>> qLogEI = qLogExpectedImprovement(model, best_f=0.2)
         >>> bounds = torch.tensor([[0.], [1.]])
         >>> candidates, acq_value_list = optimize_acqf_cyclic(
-        >>>     qEI, bounds, 3, 15, 256, cyclic_options={"maxiter": 4}
-        >>> )
+        ...     qLogEI, bounds, 3, 15, 256, cyclic_options={"maxiter": 4}
+        ... )
     """
     # Negative indices in fixed features
     if fixed_features is not None:
