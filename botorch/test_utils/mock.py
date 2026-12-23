@@ -18,6 +18,7 @@ from typing import Any
 from unittest import mock
 
 from botorch.optim.batched_lbfgs_b import fmin_l_bfgs_b_batched
+from botorch.optim.batched_slsqp import fmin_slsqp_batched
 from botorch.optim.initializers import (
     gen_batch_initial_conditions,
     gen_one_shot_kg_initial_conditions,
@@ -51,6 +52,11 @@ def mock_optimize_context_manager(
         kwargs["maxiter"] = 2
         return fmin_l_bfgs_b_batched(*args, **kwargs)
 
+    def two_iteration_slsqp_batched(*args: Any, **kwargs: Any) -> Any:
+        # Using two iterations here to allow SLSQP to adapt to constraints.
+        kwargs["maxiter"] = 2
+        return fmin_slsqp_batched(*args, **kwargs)
+
     def minimal_gen_ics(*args: Any, **kwargs: Any) -> Tensor:
         kwargs["num_restarts"] = 2
         kwargs["raw_samples"] = 4
@@ -78,6 +84,13 @@ def mock_optimize_context_manager(
             mock.patch(
                 "botorch.generation.gen.fmin_l_bfgs_b_batched",
                 wraps=two_iteration_fast_minimize,
+            )
+        )
+
+        mock_generation_slsqp = es.enter_context(
+            mock.patch(
+                "botorch.generation.gen.fmin_slsqp_batched",
+                wraps=two_iteration_slsqp_batched,
             )
         )
 
@@ -134,6 +147,7 @@ def mock_optimize_context_manager(
         for mock_ in [
             mock_generation,
             mock_generation_fast,
+            mock_generation_slsqp,
             mock_fit,
             mock_fit_independent,
             mock_gen_ics,

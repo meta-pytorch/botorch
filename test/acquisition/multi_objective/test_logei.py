@@ -15,7 +15,13 @@ from botorch.acquisition.multi_objective.logei import (
     qLogExpectedHypervolumeImprovement,
     qLogNoisyExpectedHypervolumeImprovement,
 )
-from botorch.acquisition.multi_objective.objective import MCMultiOutputObjective
+from botorch.acquisition.multi_objective.monte_carlo import (
+    qNoisyExpectedHypervolumeImprovement,
+)
+from botorch.acquisition.multi_objective.objective import (
+    IdentityMCMultiOutputObjective,
+    MCMultiOutputObjective,
+)
 from botorch.models import SingleTaskGP
 from botorch.sampling.normal import IIDNormalSampler, SobolQMCNormalSampler
 from botorch.utils.multi_objective.box_decompositions.non_dominated import (
@@ -152,6 +158,43 @@ class TestLogQExpectedHypervolumeImprovement(BotorchTestCase):
             self.assertTrue(exp_log_res <= 1e-10)  # should be *very* small
         else:  # This is an interesting difference between the exp and the fat tail.
             self.assertEqual(0, exp_log_res)
+
+    def test_q_log_expected_hypervolume_improvement_empty_partitioning(self):
+        # An approximate box decomposition (alpha > 0) can prune all hypercells
+        # when there are many objectives and few observations. The hypervolume
+        # improvement over an empty cell set is zero, so the log acquisition
+        # value is -inf rather than an IndexError, see
+        # https://github.com/meta-pytorch/botorch/issues/3335.
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        Y = torch.tensor(
+            [
+                [-0.0290, -0.6380, -0.3541, -0.3603, -0.0456, -0.9788, -0.1836],
+                [-0.8259, -0.8002, -0.6951, -0.7300, -0.8310, -0.6017, -0.3212],
+                [-0.0013, -0.3934, -0.2733, -0.0116, -0.0056, -0.4870, -0.5419],
+            ],
+            **tkwargs,
+        )
+        ref_point = Y.min(dim=0).values - 1e-8
+        partitioning = NondominatedPartitioning(ref_point=ref_point, Y=Y, alpha=0.1)
+        # all cells of the approximate decomposition are pruned for this input
+        self.assertEqual(partitioning.get_hypercell_bounds().shape[-2], 0)
+
+        samples = torch.zeros(1, 1, 7, **tkwargs)
+        mm = MockModel(MockPosterior(samples=samples))
+        X = torch.zeros(1, 1, **tkwargs)
+        for fat in (True, False):
+            with self.subTest(fat=fat):
+                acqf = qLogExpectedHypervolumeImprovement(
+                    model=mm,
+                    ref_point=ref_point.tolist(),
+                    partitioning=partitioning,
+                    sampler=IIDNormalSampler(sample_shape=torch.Size([1])),
+                    fat=fat,
+                )
+                res = acqf(X)
+                self.assertTrue(res.isneginf().all())
+                # zero hypervolume improvement upon exponentiation
+                self.assertEqual(res.exp().item(), 0.0)
 
 
 @unittest.skipIf(_fused_C is None, "C++ extension not available")
@@ -380,3 +423,83 @@ class TestFusedKernelCorrectness(BotorchTestCase):
         finally:
             logei_module._C = saved
         self.assertAllClose(val_fused, val_python, atol=1e-6, rtol=0)
+
+    def test_fused_kernel_fallback_large_q(self) -> None:
+        """Verify that q > _FUSED_MAX_I gracefully falls back to Python path."""
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        d = 2
+        m = 2
+        q = 4
+
+        torch.manual_seed(0)
+        train_X = torch.rand(10, d, **tkwargs)
+        train_Y = torch.randn(10, m, **tkwargs)
+        model = SingleTaskGP(train_X, train_Y)
+        ref_point = train_Y.min(dim=0).values - 0.1
+        partitioning = NondominatedPartitioning(ref_point=ref_point, Y=train_Y[:3])
+        sampler = SobolQMCNormalSampler(sample_shape=torch.Size([4]))
+        acqf = qLogExpectedHypervolumeImprovement(
+            model=model,
+            ref_point=ref_point.tolist(),
+            partitioning=partitioning,
+            sampler=sampler,
+        )
+        test_X = torch.rand(q, d, **tkwargs).requires_grad_(True)
+
+        # With _FUSED_MAX_I artificially set below q, should use Python path.
+        saved_max_i = logei_module._FUSED_MAX_I
+        logei_module._FUSED_MAX_I = q - 1
+        try:
+            torch.manual_seed(42)
+            val_fallback = acqf(test_X)
+            val_fallback.sum().backward()
+            grad_fallback = test_X.grad.clone()
+            test_X.grad = None
+        finally:
+            logei_module._FUSED_MAX_I = saved_max_i
+
+        # With fused kernel available (q is within the real limit), should match.
+        torch.manual_seed(42)
+        val_fused = acqf(test_X)
+        val_fused.sum().backward()
+        grad_fused = test_X.grad.clone()
+        test_X.grad = None
+
+        self.assertAllClose(val_fallback, val_fused, atol=1e-6, rtol=1e-6)
+        self.assertAllClose(grad_fallback, grad_fused, atol=1e-6, rtol=1e-6)
+
+
+class TestNoisyHypervolumeProbabilityConstraint(BotorchTestCase):
+    def test_baseline_pareto_front_with_probability_constraint(self):
+        # outputs: two objectives, probability of feasibility; only the first
+        # (dominated) baseline point is feasible
+        samples = torch.tensor(
+            [[[1.0, 1.0, 0.9], [2.0, 2.0, 0.1]]], device=self.device
+        ).double()
+        mm = MockModel(MockPosterior(samples=samples))
+        for acqf_class, fat in itertools.product(
+            (
+                qLogNoisyExpectedHypervolumeImprovement,
+                qNoisyExpectedHypervolumeImprovement,
+            ),
+            ([None], True),
+        ):
+            with self.subTest(acqf_class=acqf_class, fat=fat):
+                acqf = acqf_class(
+                    model=mm,
+                    ref_point=[0.0, 0.0],
+                    X_baseline=torch.zeros(2, 1, device=self.device).double(),
+                    sampler=IIDNormalSampler(sample_shape=torch.Size([1])),
+                    objective=IdentityMCMultiOutputObjective(outcomes=[0, 1]),
+                    constraints=[lambda Y: Y[..., 2]],
+                    fat=fat,
+                    prune_baseline=False,
+                    cache_root=False,
+                )
+                self.assertEqual(acqf.fat, fat)
+                pareto_Y = acqf.partitioning.pareto_Y
+                if fat is None or isinstance(fat, list):
+                    self.assertEqual(pareto_Y.tolist(), [[[1.0, 1.0]]])
+                else:
+                    # probabilities are positive, so nothing counts as feasible
+                    self.assertEqual(pareto_Y.shape[-2], 0)

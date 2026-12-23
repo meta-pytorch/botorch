@@ -24,7 +24,7 @@ from botorch.acquisition.analytic import (
     NoisyExpectedImprovement,
 )
 from botorch.acquisition.input_constructors import ACQF_INPUT_CONSTRUCTOR_REGISTRY
-from botorch.acquisition.logei import qLogProbabilityOfFeasibility
+from botorch.acquisition.logei import _is_fat_utility, qLogProbabilityOfFeasibility
 from botorch.acquisition.monte_carlo import (
     qExpectedImprovement,
     qNoisyExpectedImprovement,
@@ -45,6 +45,7 @@ from botorch.models import ModelListGP, SingleTaskGP
 from botorch.sampling.normal import IIDNormalSampler, SobolQMCNormalSampler
 from botorch.utils.low_rank import sample_cached_cholesky
 from botorch.utils.objective import compute_smoothed_feasibility_indicator
+from botorch.utils.safe_math import fatmax, smooth_amax
 from botorch.utils.test_helpers import DummyNonScalarizingPosteriorTransform
 from botorch.utils.testing import BotorchTestCase, MockModel, MockPosterior
 from botorch.utils.transforms import standardize
@@ -360,10 +361,14 @@ class TestQLogNoisyExpectedImprovement(BotorchTestCase):
                 }
                 log_acqf = qLogNoisyExpectedImprovement(**kwargs)
                 log_acqf.set_X_pending(X)
-                self.assertIsNone(log_acqf.X_pending)
+                self.assertTrue(torch.equal(log_acqf.X_pending, X))
                 self.assertTrue(
                     torch.equal(log_acqf.X_baseline, torch.cat([X_baseline, X], dim=0))
                 )
+                if log_acqf._cache_root:
+                    self.assertEqual(
+                        log_acqf._baseline_L.shape[-1], log_acqf.X_baseline.shape[-2]
+                    )
                 af_val1 = log_acqf(X2)
                 kwargs = {
                     "model": mm_noisy_pending,
@@ -379,6 +384,90 @@ class TestQLogNoisyExpectedImprovement(BotorchTestCase):
             # test reseting X_pending
             log_acqf.set_X_pending(None)
             self.assertTrue(torch.equal(log_acqf.X_baseline, X_baseline))
+
+            with self.subTest("X_pending_uses_replacement_semantics"):
+                X_new = torch.ones(
+                    1, 1, device=self.device, dtype=dtype, requires_grad=True
+                )
+                log_acqf = qLogNoisyExpectedImprovement(
+                    model=mm_noisy_pending,
+                    X_baseline=X_baseline,
+                    X_pending=X,
+                    prune_baseline=False,
+                    cache_root=False,
+                )
+                with self.assertWarns(BotorchWarning):
+                    log_acqf.set_X_pending(X_new)
+                self.assertTrue(torch.equal(log_acqf.X_pending, X_new))
+                self.assertFalse(log_acqf.X_pending.requires_grad)
+                self.assertNotEqual(log_acqf.X_pending.data_ptr(), X_new.data_ptr())
+                self.assertTrue(
+                    torch.equal(
+                        log_acqf.X_baseline,
+                        torch.cat([X_baseline, X_new.detach()], dim=0),
+                    )
+                )
+                log_acqf.set_X_pending(None)
+                self.assertIsNone(log_acqf.X_pending)
+                self.assertTrue(torch.equal(log_acqf.X_baseline, X_baseline))
+
+    def test_q_log_nei_pending_posterior_inputs(self) -> None:
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        X_baseline = torch.tensor([[0.0]], **tkwargs)
+        X_pending = torch.tensor([[1.0]], **tkwargs)
+        X = torch.tensor([[2.0]], **tkwargs)
+        samples = torch.zeros(1, 3, 1, **tkwargs)
+
+        constructor_model = MockModel(MockPosterior(samples=samples))
+        constructor_acqf = qLogNoisyExpectedImprovement(
+            model=constructor_model,
+            X_baseline=X_baseline,
+            X_pending=X_pending,
+            sampler=IIDNormalSampler(sample_shape=torch.Size([1])),
+            prune_baseline=False,
+            cache_root=False,
+        )
+        setter_model = MockModel(MockPosterior(samples=samples))
+        setter_acqf = qLogNoisyExpectedImprovement(
+            model=setter_model,
+            X_baseline=X_baseline,
+            sampler=IIDNormalSampler(sample_shape=torch.Size([1])),
+            prune_baseline=False,
+            cache_root=False,
+        )
+        setter_acqf.set_X_pending(X_pending)
+        self.assertTrue(torch.equal(constructor_acqf.X_pending, X_pending))
+        self.assertTrue(
+            torch.equal(constructor_acqf.X_baseline, setter_acqf.X_baseline)
+        )
+
+        with mock.patch.object(
+            constructor_model, "posterior", wraps=constructor_model.posterior
+        ) as mock_posterior:
+            constructor_acqf(X)
+        expected_incremental_X = torch.cat(
+            [X_baseline, X_pending, X], dim=-2
+        ).unsqueeze(0)
+        self.assertTrue(
+            torch.equal(mock_posterior.call_args.args[0], expected_incremental_X)
+        )
+
+        joint_model = MockModel(MockPosterior(samples=samples))
+        joint_acqf = qLogNoisyExpectedImprovement(
+            model=joint_model,
+            X_baseline=X_baseline,
+            X_pending=X_pending,
+            sampler=IIDNormalSampler(sample_shape=torch.Size([1])),
+            prune_baseline=False,
+            cache_root=False,
+            incremental=False,
+        )
+        with mock.patch.object(
+            joint_model, "posterior", wraps=joint_model.posterior
+        ) as mock_posterior:
+            joint_acqf(X)
+        expected_joint_X = torch.cat([X_baseline, X, X_pending], dim=-2).unsqueeze(0)
+        self.assertTrue(torch.equal(mock_posterior.call_args.args[0], expected_joint_X))
 
     def test_q_noisy_expected_improvement_batch(self):
         for dtype in (torch.float, torch.double):
@@ -681,6 +770,71 @@ class TestQLogNoisyExpectedImprovement(BotorchTestCase):
                         best_feas_f, torch.full_like(obj[..., 0], -infcost.item())
                     )
         # TODO: Test different objectives (incl. constraints)
+
+
+class TestProbabilityConstraints(BotorchTestCase):
+    def test_is_fat_utility(self):
+        self.assertTrue(_is_fat_utility(True))
+        self.assertFalse(_is_fat_utility(False))
+        self.assertTrue(_is_fat_utility([False, None]))
+
+    def test_q_log_expected_improvement_probability_constraint(self):
+        for dtype in (torch.float, torch.double):
+            tkwargs = {"device": self.device, "dtype": dtype}
+            # outputs: objective, probability of feasibility
+            samples = torch.tensor([[[1.5, 0.8]]], **tkwargs)
+            mm = MockModel(MockPosterior(samples=samples))
+            X = torch.zeros(1, 1, **tkwargs)
+            sampler = IIDNormalSampler(sample_shape=torch.Size([2]))
+            objective = GenericMCObjective(lambda Y, X: Y[..., 0])
+            kwargs = {
+                "model": mm,
+                "best_f": 1.0,
+                "sampler": sampler,
+                "objective": objective,
+            }
+            acqf = qLogExpectedImprovement(
+                **kwargs, constraints=[lambda Y: Y[..., 1]], fat=[None]
+            )
+            # a list implies the fat-tailed utility smoothing
+            self.assertIs(acqf._q_reduction.func, fatmax)
+            unconstrained = qLogExpectedImprovement(**kwargs)
+            self.assertAllClose(
+                acqf(X), unconstrained(X) + torch.tensor(0.8, **tkwargs).log()
+            )
+            # a list with ``False`` entries also uses the fat utility smoothing
+            acqf = qLogExpectedImprovement(
+                **kwargs, constraints=[lambda Y: -Y[..., 1]], fat=[False]
+            )
+            self.assertIs(acqf._q_reduction.func, fatmax)
+            acqf = qLogExpectedImprovement(**kwargs, fat=False)
+            self.assertIs(acqf._q_reduction.func, smooth_amax)
+
+    def test_q_log_noisy_expected_improvement_probability_constraint(self):
+        for dtype in (torch.float, torch.double):
+            tkwargs = {"device": self.device, "dtype": dtype}
+            # outputs: objective, probability of feasibility; three baseline points
+            # and one candidate. The best feasible baseline objective is 2.0.
+            samples = torch.tensor(
+                [[[1.0, 0.9], [3.0, 0.1], [2.0, 0.6], [2.5, 0.8]]], **tkwargs
+            )
+            mm = MockModel(MockPosterior(samples=samples))
+            X_baseline = torch.zeros(3, 1, **tkwargs)
+            X = torch.zeros(1, 1, **tkwargs)
+            acqf = qLogNoisyExpectedImprovement(
+                model=mm,
+                X_baseline=X_baseline,
+                sampler=IIDNormalSampler(sample_shape=torch.Size([2])),
+                objective=GenericMCObjective(lambda Y, X: Y[..., 0]),
+                constraints=[lambda Y: Y[..., 1]],
+                fat=[None],
+                prune_baseline=False,
+                cache_root=False,
+            )
+            # improvement 2.5 - 2.0, weighted with the probability 0.8
+            self.assertAllClose(
+                acqf(X).exp(), torch.tensor([0.4], **tkwargs), atol=1e-4, rtol=0
+            )
 
 
 class TestQLogProbabilityOfFeasibility(BotorchTestCase):

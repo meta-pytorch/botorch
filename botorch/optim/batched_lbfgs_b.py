@@ -9,7 +9,7 @@ This yields optimization speedups for acquisition function optimization,
 where multiple independent problems with the same structure are optimized in parallel.
 
 This file is written such that it explicitly supports all scipy versions
-from 1.13 to 1.15 (likely 1.16, too, based on its pre-release version).
+from 1.13 to 1.18.
 This file might break for higher versions, as it uses internal APIs.
 There is a major revision of the core optimization code in 1.15, as it is
 ported from FORTRAN to C, we handle the API changes, though, and are
@@ -297,42 +297,24 @@ def fmin_l_bfgs_b_batched(
 
     Examples
     --------
-    Solve a linear regression problem via ``fmin_l_bfgs_b``. To do this, first we define
-    an objective function ``f(m, b) = (y - y_model)**2``, where ``y`` describes the
-    observations and ``y_model`` the prediction of the linear model as
-    ``y_model = m*x + b``. The bounds for the parameters, ``m`` and ``b``, are
-    arbitrarily chosen as ``(0,5)`` and ``(5,10)`` for this example.
+    Minimize a batched quadratic objective ``f(x) = sum((x - target) ** 2)`` from
+    two starting points simultaneously, first unconstrained and then with bounds
+    ``[(0, 5), (5, 10)]``.
 
     >>> import numpy as np
-    >>> from scipy.optimize import fmin_l_bfgs_b
-    >>> X = np.arange(0, 10, 1)
-    >>> M = 2
-    >>> B = 3
-    >>> Y = M * X + B
-    >>> def func(parameters, *args):
-    ...     x = args[0]
-    ...     y = args[1]
-    ...     m, b = parameters
-    ...     y_model = m*x + b
-    ...     error = sum(np.power((y - y_model), 2))
-    ...     return error
-
-    >>> initial_values = np.array([0.0, 1.0])
-
-    >>> x_opt, f_opt, info = fmin_l_bfgs_b(func, x0=initial_values, args=(X, Y),
-    ...                                    approx_grad=True)
-    >>> x_opt, f_opt
-    array([1.99999999, 3.00000006]), 1.7746231151323805e-14  # may vary
-
-    The optimized parameters in ``x_opt`` agree with the ground truth parameters
-    ``m`` and ``b``. Next, let us perform a bound contrained optimization using
-    the ``bounds`` parameter.
-
+    >>> from botorch.optim.batched_lbfgs_b import fmin_l_bfgs_b_batched
+    >>> target = np.array([2.0, 3.0])
+    >>> def func(x):
+    ...     diff = x - target
+    ...     return np.sum(diff ** 2, axis=1), 2.0 * diff
+    >>> x0 = np.array([[0.0, 1.0], [1.0, 0.0]])
+    >>> x_opt, f_opt, info = fmin_l_bfgs_b_batched(func, x0=x0)
+    >>> np.allclose(x_opt, [[2.0, 3.0], [2.0, 3.0]])
+    True
     >>> bounds = [(0, 5), (5, 10)]
-    >>> x_opt, f_op, info = fmin_l_bfgs_b(func, x0=initial_values, args=(X, Y),
-    ...                                   approx_grad=True, bounds=bounds)
-    >>> x_opt, f_opt
-    array([1.65990508, 5.31649385]), 15.721334516453945  # may vary
+    >>> x_opt, f_opt, info = fmin_l_bfgs_b_batched(func, x0=x0, bounds=bounds)
+    >>> np.allclose(x_opt, [[2.0, 5.0], [2.0, 5.0]])
+    True
     """
     if disp is not None:  # pragma: no cover
         print("The option `disp` is deprecated and will be removed in a future.")

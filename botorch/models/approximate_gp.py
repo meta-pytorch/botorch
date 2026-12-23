@@ -328,11 +328,11 @@ class SingleTaskVariationalGP(ApproximateGPyTorchModel):
         >>> from botorch.models import SingleTaskVariationalGP
         >>> from gpytorch.mlls import VariationalELBO
         >>>
-        >>> train_X = torch.rand(20, 2)
+        >>> train_X = torch.rand(20, 2, dtype=torch.double)
         >>> model = SingleTaskVariationalGP(train_X)
         >>> mll = VariationalELBO(
-        >>>     model.likelihood, model.model, num_data=train_X.shape[-2]
-        >>> )
+        ...     model.likelihood, model.model, num_data=train_X.shape[-2]
+        ... )
     """
 
     def __init__(

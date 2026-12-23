@@ -11,20 +11,43 @@ Utility functions for constrained optimization.
 from __future__ import annotations
 
 from collections.abc import Callable
-from functools import partial
+from dataclasses import dataclass
 
 import numpy as np
 import numpy.typing as npt
 import torch
-from botorch.exceptions.errors import CandidateGenerationError, UnsupportedError
+from botorch.exceptions.errors import (
+    CandidateGenerationError,
+    OptimizationGradientError,
+    UnsupportedError,
+)
 from botorch.optim.utils import columnwise_clamp, fix_features as apply_fix_features
-from scipy.optimize import Bounds, minimize
+from scipy import sparse
+from scipy.optimize import Bounds, LinearConstraint, minimize
 from torch import Tensor
 
 
 ScipyConstraintDict = dict[
     str, str | Callable[[np.ndarray], float] | Callable[[np.ndarray], np.ndarray]
 ]
+
+
+@dataclass
+class _LinearConstraintBlock:
+    """COO-style block of linear constraints produced by ``_make_linear_constraints``.
+
+    ``rows`` are 0-indexed within the block; the caller offsets them when stacking
+    multiple blocks into a single ``A`` matrix. ``cols`` are absolute column
+    indices into the flat ``(b*q*d,)`` decision vector. The semantics are
+    ``lb[i] <= sum_j A[i, j] * x[j] <= ub[i]`` per row.
+    """
+
+    rows: np.ndarray  # int64, length nnz
+    cols: np.ndarray  # int64, length nnz
+    vals: np.ndarray  # float64, length nnz
+    lb: np.ndarray  # length n_rows
+    ub: np.ndarray  # length n_rows
+    n_rows: int
 
 
 def get_constraint_tolerance(dtype: torch.dtype) -> float:
@@ -75,7 +98,7 @@ def make_scipy_bounds(
             ebounds = torch.full_like(X, float("-inf" if lower else "inf"))
         else:
             if not torch.is_tensor(bounds):
-                bounds = torch.tensor(bounds)
+                bounds = torch.tensor(bounds, dtype=torch.double, device="cpu")
             ebounds = bounds.expand_as(X)
         return _arrayify(ebounds).flatten()
 
@@ -88,100 +111,131 @@ def make_scipy_linear_constraints(
     shapeX: torch.Size,
     inequality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
     equality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
-) -> list[ScipyConstraintDict]:
-    r"""Generate scipy constraints from torch representation.
+) -> list[LinearConstraint]:
+    r"""Generate scipy ``LinearConstraint`` objects from torch constraint tuples.
+
+    Returns up to two ``LinearConstraint``s — one for all inequality rows and
+    one for all equality rows — each carrying a single sparse ``A`` of shape
+    ``(m_block, b*q*d)`` plus the corresponding ``lb`` / ``ub`` vectors.
+    Equality rows have ``lb == ub == rhs``; inequality rows have
+    ``lb == rhs, ub == +inf`` (BoTorch's convention is ``A @ x >= rhs``).
+
+    Splitting eq vs ineq into separate objects (rather than packing both into
+    one ``LinearConstraint``) silences scipy's ``OptimizeWarning`` from
+    ``new_constraint_to_old`` when SLSQP / COBYLA round-trip the constraint
+    via ``standardize_constraints``.
 
     Args:
         shapeX: The shape of the torch.Tensor to optimize over (i.e. ``(b) x q x d``)
-        inequality constraints: A list of tuples (indices, coefficients, rhs),
+        inequality_constraints: A list of tuples (indices, coefficients, rhs),
             with each tuple encoding an inequality constraint of the form
             ``\sum_i (X[indices[i]] * coefficients[i]) >= rhs``, where
             ``indices`` is a single-dimensional index tensor (long dtype) containing
             indices into the last dimension of ``X``, ``coefficients`` is a
             single-dimensional tensor of coefficients of the same length, and
             rhs is a scalar.
-        equality constraints: A list of tuples (indices, coefficients, rhs),
-            with each tuple encoding an inequality constraint of the form
+        equality_constraints: A list of tuples (indices, coefficients, rhs),
+            with each tuple encoding an equality constraint of the form
             ``\sum_i (X[indices[i]] * coefficients[i]) == rhs`` (with ``indices``
             and ``coefficients`` of the same form as in ``inequality_constraints``).
 
     Returns:
-        A list of dictionaries containing callables for constraint function
-        values and Jacobians and a string indicating the associated constraint
-        type ("eq", "ineq"), as expected by ``scipy.optimize.minimize``.
+        A list of :class:`scipy.optimize.LinearConstraint` objects whose ``A``
+        is a :class:`scipy.sparse.coo_array`. The list contains 0, 1, or 2
+        entries: at most one inequality block (first, when present) and at
+        most one equality block (second). Solvers that don't consume
+        ``LinearConstraint`` natively (SLSQP, COBYLA, …) round-trip them to
+        per-row dicts via scipy's ``standardize_constraints``; solvers that do
+        (trust-constr, custom callable methods such as pounce) read the
+        sparse pattern directly.
 
     This function assumes that constraints are the same for each input batch,
-    and broadcasts the constraints accordingly to the input batch shape. This
-    function does support constraints across elements of a q-batch if the
-    indices are a 2-d Tensor.
+    and broadcasts the constraints accordingly to the input batch shape. It
+    does support constraints across elements of a q-batch if the indices
+    are a 2-d Tensor.
 
     Example:
-        The following will enforce that ``x[1] + 0.5 x[3] >= -0.1`` for each ``x``
+        The following enforces ``x[1] + 0.5 x[3] >= -0.1`` for each ``x``
         in both elements of the q-batch, and each of the 3 t-batches:
 
-        >>> constraints = make_scipy_linear_constraints(
-        >>>     torch.Size([3, 2, 4]),
-        >>>     [(torch.tensor([1, 3]), torch.tensor([1.0, 0.5]), -0.1)],
-        >>> )
+        >>> lcs = make_scipy_linear_constraints(
+        ...     torch.Size([3, 2, 4]),
+        ...     [(torch.tensor([1, 3]), torch.tensor([1.0, 0.5]), -0.1)],
+        ... )
 
-        The following will enforce that ``x[0, 1] + 0.5 x[1, 3] >= -0.1`` where
+        The following enforces ``x[0, 1] + 0.5 x[1, 3] >= -0.1`` where
         x[0, :] is the first element of the q-batch and x[1, :] is the second
         element of the q-batch, for each of the 3 t-batches:
 
-        >>> constraints = make_scipy_linear_constraints(
-        >>>     torch.size([3, 2, 4])
-        >>>     [(torch.tensor([[0, 1], [1, 3]), torch.tensor([1.0, 0.5]), -0.1)],
-        >>> )
+        >>> lcs = make_scipy_linear_constraints(
+        ...     torch.Size([3, 2, 4]),
+        ...     [(torch.tensor([[0, 1], [1, 3]]), torch.tensor([1.0, 0.5]), -0.1)],
+        ... )
     """
-    constraints = []
+    ineq_blocks: list[_LinearConstraintBlock] = []
+    eq_blocks: list[_LinearConstraintBlock] = []
     if inequality_constraints is not None:
         for indcs, coeffs, rhs in inequality_constraints:
-            constraints += _make_linear_constraints(
-                indices=indcs, coefficients=coeffs, rhs=rhs, shapeX=shapeX, eq=False
+            ineq_blocks.append(
+                _make_linear_constraints(
+                    indices=indcs,
+                    coefficients=coeffs,
+                    rhs=rhs,
+                    shapeX=shapeX,
+                    eq=False,
+                )
             )
     if equality_constraints is not None:
         for indcs, coeffs, rhs in equality_constraints:
-            constraints += _make_linear_constraints(
-                indices=indcs, coefficients=coeffs, rhs=rhs, shapeX=shapeX, eq=True
+            eq_blocks.append(
+                _make_linear_constraints(
+                    indices=indcs,
+                    coefficients=coeffs,
+                    rhs=rhs,
+                    shapeX=shapeX,
+                    eq=True,
+                )
             )
-    return constraints
 
+    if not ineq_blocks and not eq_blocks:
+        return []
 
-def eval_lin_constraint(
-    x: npt.NDArray, flat_idxr: list[int], coeffs: npt.NDArray, rhs: float
-) -> np.float64:
-    r"""Evaluate a single linear constraint.
+    # n = total flat variable count = b*q*d after shape validation.
+    n_total = int(_validate_linear_constraints_shape_input(shapeX).numel())
 
-    Args:
-        x: The input array.
-        flat_idxr: The indices in ``x`` to consider.
-        coeffs: The coefficients corresponding to the indices.
-        rhs: The right-hand-side of the constraint.
+    def _stack(blocks: list[_LinearConstraintBlock]) -> LinearConstraint | None:
+        if not blocks:
+            return None
+        row_offset = 0
+        row_parts, col_parts, val_parts, lb_parts, ub_parts = [], [], [], [], []
+        for blk in blocks:
+            row_parts.append(blk.rows + row_offset)
+            col_parts.append(blk.cols)
+            val_parts.append(blk.vals)
+            lb_parts.append(blk.lb)
+            ub_parts.append(blk.ub)
+            row_offset += blk.n_rows
+        A = sparse.coo_array(
+            (
+                np.concatenate(val_parts),
+                (np.concatenate(row_parts), np.concatenate(col_parts)),
+            ),
+            shape=(row_offset, n_total),
+        )
+        return LinearConstraint(
+            A,
+            lb=np.concatenate(lb_parts),
+            ub=np.concatenate(ub_parts),
+        )
 
-    Returns:
-        The evaluted constraint: ``\sum_i (coeffs[i] * x[i]) - rhs``
-    """
-    return np.sum(x[flat_idxr] * coeffs, -1) - rhs
-
-
-def lin_constraint_jac(
-    x: npt.NDArray, flat_idxr: list[int], coeffs: npt.NDArray, n: int
-) -> npt.NDArray:
-    r"""Return the Jacobian associated with a linear constraint.
-
-    Args:
-        x: The input array.
-        flat_idxr: The indices for the elements of x that appear in the constraint.
-        coeffs: The coefficients corresponding to the indices.
-        n: number of elements
-
-    Returns:
-        The Jacobian.
-    """
-    # TODO: Use sparse representation (not sure if scipy optim supports that)
-    jac = np.zeros(n)
-    jac[flat_idxr] = coeffs
-    return jac
+    result: list[LinearConstraint] = []
+    ineq_lc = _stack(ineq_blocks)
+    if ineq_lc is not None:
+        result.append(ineq_lc)
+    eq_lc = _stack(eq_blocks)
+    if eq_lc is not None:
+        result.append(eq_lc)
+    return result
 
 
 def _arrayify(X: Tensor) -> npt.NDArray:
@@ -238,97 +292,76 @@ def _make_linear_constraints(
     rhs: float,
     shapeX: torch.Size,
     eq: bool = False,
-) -> list[ScipyConstraintDict]:
-    r"""Create linear constraints to be used by ``scipy.optimize.minimize``.
+) -> _LinearConstraintBlock:
+    r"""Build a COO block for a linear constraint over a flattened ``(b)xqxd`` X.
 
     Encodes constraints of the form
     ``\sum_i (coefficients[i] * X[..., indices[i]]) ? rhs``
-    where ``?`` can be designated either as ``>=`` by setting ``eq=False``, or as
-    ``=`` by setting ``eq=True``.
+    where ``?`` is ``=`` when ``eq=True`` and ``>=`` otherwise.
 
-    If indices is one-dimensional, the constraints are broadcasted across
-    all elements of the q-batch. If indices is two-dimensional, then
-    constraints are applied across elements of a q-batch. In either case,
-    constraints are created for all t-batches.
+    If ``indices`` is one-dimensional, the constraint is broadcast over each
+    ``(t-batch, q-batch)`` pair (intra-point). If two-dimensional, it is applied
+    once per t-batch across elements of the q-batch (inter-point).
 
     Args:
-        indices: A tensor of shape ``c`` or ``c x 2``, where c is the number of terms
-            in the constraint. If single-dimensional, contains the indices of
-            the dimensions of the feature space that occur in the linear
-            constraint. If two-dimensional, contains pairs of indices of the
-            q-batch (0) and the feature space (1) that occur in the linear
-            constraint.
-        coefficients: A single-dimensional tensor of coefficients with the same
-            number of elements as ``indices``.
-        rhs: The right hand side of the constraint.
-        shapeX: The shape of the torch tensor to construct the constraints for
-            (i.e. ``(b) x q x d``). Must have two or three dimensions.
-        eq: If True, return an equality constraint, o/w return an inequality
-            constraint (indicated by "eq" / "ineq" value of the ``type`` key).
+        indices: ``c`` or ``c x 2`` long tensor. 1D → intra-point feature indices.
+            2D → ``(q-row, feature)`` pairs for inter-point constraints.
+        coefficients: 1D tensor of constraint coefficients, length ``c``.
+        rhs: Right-hand side of the constraint.
+        shapeX: Shape of the torch tensor (``(b) x q x d``). 2 or 3 dimensions.
+        eq: If True, equality (``lb = ub = rhs``); otherwise inequality
+            (``lb = rhs, ub = +inf``).
 
     Returns:
-        A list of constraint dictionaries with the following keys
-
-        - "type": Indicates the type of the constraint ("eq" if ``eq=True``, "ineq" o/w)
-        - "fun": A callable evaluating the constraint value on ``x``, a flattened
-            version of the input tensor ``X``, returning a scalar.
-        - "jac": A callable evaluating the constraint's Jacobian on ``x``, a flattened
-            version of the input tensor ``X``, returning a numpy array.
-
-    >>> shapeX = torch.Size([3, 5, 4])
-    >>> constraints = _make_linear_constraints(
-    ...     indices=torch.tensor([1., 2.]),
-    ...     coefficients=torch.tensor([-0.5, 1.3]),
-    ...     rhs=0.49,
-    ...     shapeX=shapeX,
-    ...     eq=True
-    ... )
-    >>> len(constraints)
-    15
-    >>> constraints[0].keys()
-    dict_keys(['type', 'fun', 'jac'])
-    >>> x = np.arange(60).reshape(shapeX)
-    >>> constraints[0]["fun"](x)
-    1.61  # 1 * -0.5 + 2 * 1.3 - 0.49
-    >>> constraints[0]["jac"](x)
-    [0., -0.5, 1.3, 0., 0., ...]
-    >>> constraints[1]["fun"](x)  #
-    4.81
+        A :class:`_LinearConstraintBlock` containing the sparse triplet for this
+        block of rows together with the ``lb`` / ``ub`` vectors. Equality rows
+        have ``lb[i] == ub[i] == rhs``; inequality rows have ``lb[i] == rhs``
+        and ``ub[i] == +inf`` (BoTorch's convention is ``A @ x >= rhs``).
     """
-
     shapeX = _validate_linear_constraints_shape_input(shapeX)
-
     b, q, d = shapeX
     _validate_linear_constraints_indices_input(indices, q, d)
-    n = shapeX.numel()
-    constraints: list[ScipyConstraintDict] = []
-    coeffs = _arrayify(coefficients)
-    ctype = "eq" if eq else "ineq"
 
+    coeffs = _arrayify(coefficients)
+    n_coeffs = int(coefficients.numel())
     offsets = [q * d, d]
+
     if indices.dim() == 2:
-        # indices has two dimensions (potential constraints across q-batch elements)
-        # rule is [i, j, k] is at
-        # i * offsets[0] + j * offsets[1] + k
+        # Inter-point: one row per t-batch element, touches len(indices) columns.
+        n_rows = int(b)
+        rows = np.repeat(np.arange(n_rows, dtype=np.int64), n_coeffs)
+        cols = np.empty(n_rows * n_coeffs, dtype=np.int64)
         for i in range(b):
-            list_ind = (idx.tolist() for idx in indices)
+            list_ind = [idx.tolist() for idx in indices]
             idxr = [i * offsets[0] + idx[0] * offsets[1] + idx[1] for idx in list_ind]
-            fun = partial(
-                eval_lin_constraint, flat_idxr=idxr, coeffs=coeffs, rhs=float(rhs)
-            )
-            jac = partial(lin_constraint_jac, flat_idxr=idxr, coeffs=coeffs, n=n)
-            constraints.append({"type": ctype, "fun": fun, "jac": jac})
-    elif indices.dim() == 1:
-        # indices is one-dim - broadcast constraints across q-batches and t-batches
+            cols[i * n_coeffs : (i + 1) * n_coeffs] = idxr
+        vals = np.tile(coeffs, n_rows)
+    else:  # indices.dim() == 1 — validator already rejected dim==0 / dim>2
+        # Intra-point: one row per (t-batch, q-batch) pair.
+        n_rows = int(b * q)
+        rows = np.repeat(np.arange(n_rows, dtype=np.int64), n_coeffs)
+        cols = np.empty(n_rows * n_coeffs, dtype=np.int64)
+        idx_np = _arrayify(indices).astype(np.int64)
+        r = 0
         for i in range(b):
             for j in range(q):
-                idxr = (i * offsets[0] + j * offsets[1] + indices).tolist()
-                fun = partial(
-                    eval_lin_constraint, flat_idxr=idxr, coeffs=coeffs, rhs=float(rhs)
+                cols[r * n_coeffs : (r + 1) * n_coeffs] = (
+                    i * offsets[0] + j * offsets[1] + idx_np
                 )
-                jac = partial(lin_constraint_jac, flat_idxr=idxr, coeffs=coeffs, n=n)
-                constraints.append({"type": ctype, "fun": fun, "jac": jac})
-    return constraints
+                r += 1
+        vals = np.tile(coeffs, n_rows)
+
+    rhs_f = float(rhs)
+    if eq:
+        lb = np.full(n_rows, rhs_f, dtype=np.float64)
+        ub = np.full(n_rows, rhs_f, dtype=np.float64)
+    else:
+        lb = np.full(n_rows, rhs_f, dtype=np.float64)
+        ub = np.full(n_rows, np.inf, dtype=np.float64)
+
+    return _LinearConstraintBlock(
+        rows=rows, cols=cols, vals=vals, lb=lb, ub=ub, n_rows=n_rows
+    )
 
 
 def _make_nonlinear_constraints(
@@ -402,22 +435,24 @@ def _generate_unfixed_nonlin_constraints(
         return constraints
 
     selector = []
-    idx_X, idx_f = 0, dimension - len(fixed_features)
+    fixed_values = []
+    num_free = dimension - len(fixed_features)
+    free_idx = 0
     for i in range(dimension):
-        if i in fixed_features.keys():
-            selector.append(idx_f)
-            idx_f += 1
+        if i in fixed_features:
+            selector.append(num_free + len(fixed_values))
+            fixed_values.append(fixed_features[i])
         else:
-            selector.append(idx_X)
-            idx_X += 1
+            selector.append(free_idx)
+            free_idx += 1
 
-    values = torch.tensor(list(fixed_features.values()), dtype=torch.double)
+    values = torch.tensor(fixed_values, dtype=torch.double)
 
     def _wrap_nonlin_constraint(
         constraint: Callable[[Tensor], Tensor],
     ) -> Callable[[Tensor], Tensor]:
         def new_nonlin_constraint(X: Tensor) -> Tensor:
-            ivalues = values.to(X).expand(*X.shape[:-1], len(fixed_features))
+            ivalues = values.to(X).expand(*X.shape[:-1], -1)
             X_perm = torch.cat([X, ivalues], dim=-1)
             return constraint(X_perm[..., selector])
 
@@ -632,11 +667,35 @@ def nonlinear_constraint_is_feasible(
     return is_feasible.view(x.shape[:-2])
 
 
+def _get_f_np_wrapper_for_projection(
+    shapeX: torch.Size, device: torch.device, dtype: torch.dtype
+) -> Callable:
+    """Numpy wrapper for evaluating nonlinear constraints during projection."""
+
+    def f_np_wrapper(
+        x: npt.NDArray,
+        f: Callable,
+    ) -> tuple[float, np.ndarray]:
+        X = (
+            torch.from_numpy(x)
+            .to(device=device, dtype=dtype)
+            .view(shapeX)
+            .contiguous()
+            .requires_grad_(True)
+        )
+        loss = f(X).sum()
+        gradf = _arrayify(torch.autograd.grad(loss, X)[0].contiguous().view(-1))
+        return loss.item(), gradf
+
+    return f_np_wrapper
+
+
 def make_scipy_nonlinear_inequality_constraints(
     nonlinear_inequality_constraints: list[tuple[Callable, bool]],
     f_np_wrapper: Callable,
     x0: Tensor,
     shapeX: torch.Size,
+    validate_feasibility: bool = True,
 ) -> list[dict]:
     r"""Generate Scipy nonlinear inequality constraints from callables.
 
@@ -657,9 +716,12 @@ def make_scipy_nonlinear_inequality_constraints(
         f_np_wrapper: A wrapper function that given a constraint evaluates the value
              and gradient (using autograd) of a numpy input and returns both the
              objective and the gradient.
-        x0: The starting point for SLSQP. We return this starting point in (rare)
-            cases where SLSQP fails and thus require it to be feasible.
+        x0: The starting point for SLSQP. It may be infeasible when
+            ``validate_feasibility=False``.
         shapeX: Shape of the three-dimensional batch X, that should be optimized.
+        validate_feasibility: If True, require that ``x0`` satisfies all nonlinear
+            inequality constraints. Set to False when ``x0`` may be infeasible, e.g.
+            during projection onto the feasible set.
 
     Returns:
         A list of dictionaries containing callables for constraint function
@@ -679,9 +741,12 @@ def make_scipy_nonlinear_inequality_constraints(
                 f"got length {len(constraint)}."
             )
         nlc, is_intrapoint = constraint
-        if not nonlinear_constraint_is_feasible(
-            nlc, is_intrapoint=is_intrapoint, x=x0.reshape(shapeX)
-        ).all():
+        if (
+            validate_feasibility
+            and not nonlinear_constraint_is_feasible(
+                nlc, is_intrapoint=is_intrapoint, x=x0.reshape(shapeX)
+            ).all()
+        ):
             raise ValueError(
                 "`batch_initial_conditions` must satisfy the non-linear inequality "
                 "constraints."
@@ -694,6 +759,126 @@ def make_scipy_nonlinear_inequality_constraints(
             shapeX=shapeX,
         )
     return scipy_nonlinear_inequality_constraints
+
+
+def make_batched_linear_constraints(
+    q: int,
+    d: int,
+    inequality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
+    equality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
+) -> list[dict]:
+    r"""Generate batched linear constraints for ``fmin_slsqp_batched``.
+
+    The constraints of a single restart (a ``q x d`` block) are the same for all
+    restarts. They are evaluated for many restarts at once with a matrix product.
+
+    Args:
+        q: The number of points per restart.
+        d: The number of (unfixed) features.
+        inequality_constraints: See ``make_scipy_linear_constraints``.
+        equality_constraints: See ``make_scipy_linear_constraints``.
+
+    Returns:
+        A list of at most two dictionaries with keys ``"type"`` (``"ineq"`` or
+        ``"eq"``) and ``"fun"``. ``fun`` maps an array of shape ``k x (q*d)`` to
+        the tuple (values ``k x m``, Jacobians ``k x m x (q*d)``).
+    """
+    linear_constraints = make_scipy_linear_constraints(
+        shapeX=torch.Size([1, q, d]),
+        inequality_constraints=inequality_constraints,
+        equality_constraints=equality_constraints,
+    )
+    # The builder emits the inequality block first, then the equality block.
+    constraint_types = [
+        kind
+        for kind, terms in (
+            ("ineq", inequality_constraints),
+            ("eq", equality_constraints),
+        )
+        if terms
+    ]
+    result = []
+    for kind, lc in zip(constraint_types, linear_constraints, strict=True):
+        A, rhs = lc.A.toarray(), lc.lb
+        if kind == "ineq" and (unbounded := np.isneginf(rhs)).any():
+            A, rhs = A[~unbounded], rhs[~unbounded]
+        if rhs.size == 0:
+            continue
+
+        def fun(X: np.ndarray, A=A, rhs=rhs) -> tuple[np.ndarray, np.ndarray]:
+            return X @ A.T - rhs, np.broadcast_to(A, (len(X), *A.shape))
+
+        result.append({"type": kind, "fun": fun})
+    return result
+
+
+def make_batched_nonlinear_inequality_constraints(
+    nonlinear_inequality_constraints: list[tuple[Callable, bool]],
+    q: int,
+    d: int,
+    device: torch.device | None = None,
+    dtype: torch.dtype | None = None,
+) -> list[dict]:
+    r"""Generate batched nonlinear inequality constraints for ``fmin_slsqp_batched``.
+
+    In contrast to ``make_scipy_nonlinear_inequality_constraints``, the values and
+    Jacobians are computed for all (live) restarts in one call, with a single
+    backward pass. The callables keep the interface described there, i.e., they
+    act on a single point (``d``) for an intra-point and on a single restart
+    (``q x d``) for an inter-point constraint, they do not need to support batches.
+
+    Args:
+        nonlinear_inequality_constraints: A list of tuples ``(callable,
+            is_intrapoint)``, see ``make_scipy_nonlinear_inequality_constraints``.
+        q: The number of points per restart.
+        d: The number of features seen by the callables.
+        device: The device on which to evaluate the callables.
+        dtype: The dtype with which to evaluate the callables.
+
+    Returns:
+        A list of dictionaries with keys ``"type"`` (always ``"ineq"``) and
+        ``"fun"``. ``fun`` maps an array of shape ``k x (q*d)`` to the tuple
+        (values ``k x m``, Jacobians ``k x m x (q*d)``), where ``m`` is ``q`` for
+        an intra-point constraint and 1 for an inter-point constraint.
+    """
+    result = []
+    for nlc, is_intrapoint in nonlinear_inequality_constraints:
+
+        def fun(
+            x: np.ndarray, nlc=nlc, is_intrapoint=is_intrapoint
+        ) -> tuple[np.ndarray, np.ndarray]:
+            k = len(x)
+            X = (
+                torch.from_numpy(np.ascontiguousarray(x))
+                .to(device=device, dtype=dtype)
+                .view(k, q, d)
+                .requires_grad_(True)
+            )
+            # each constraint value only depends on its own point (restart),
+            # thus the gradient of the sum is the stack of the gradients.
+            if is_intrapoint:
+                vals = [nlc(x_) for X_ in X for x_ in X_]
+            else:
+                vals = [nlc(X_) for X_ in X]
+            vals = torch.stack([torch.as_tensor(v).reshape(()) for v in vals])
+            vals = vals.reshape(k, q if is_intrapoint else 1)
+            grad = _arrayify(torch.autograd.grad(vals.sum(), X)[0]).reshape(k, q, d)
+            if np.isnan(grad).any():
+                raise OptimizationGradientError(
+                    "The gradient of a nonlinear constraint contains NaN.",
+                    current_x=x,
+                )
+            if is_intrapoint:
+                # point j only appears in the j-th constraint
+                jac = np.zeros((k, q, q, d))
+                jac[:, np.arange(q), np.arange(q)] = grad
+                jac = jac.reshape(k, q, q * d)
+            else:
+                jac = grad.reshape(k, 1, q * d)
+            return _arrayify(vals.detach()), jac
+
+        result.append({"type": "ineq", "fun": fun})
+    return result
 
 
 def evaluate_feasibility(
@@ -789,6 +974,7 @@ def project_to_feasible_space_via_slsqp(
     bounds: Tensor,
     inequality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
     equality_constraints: list[tuple[Tensor, Tensor, float]] | None = None,
+    nonlinear_inequality_constraints: list[tuple[Callable, bool]] | None = None,
     fixed_features: dict[int, float | Tensor] | None = None,
 ) -> Tensor:
     """Project X onto the feasible space by solving a quadratic program.
@@ -809,6 +995,9 @@ def project_to_feasible_space_via_slsqp(
             ``coefficients`` should be torch tensors. See the docstring of
             ``make_scipy_linear_constraints`` for an example.
         equality_constraints: A list of tuples (indices, coefficients, rhs).
+        nonlinear_inequality_constraints: A list of tuples representing the nonlinear
+            inequality constraints. See ``make_scipy_nonlinear_inequality_constraints``
+            for the expected format (``callable(x) >= 0``).
         fixed_features: A dictionary mapping feature indices to their fixed values.
             These dimensions will not be modified during projection. Values can be
             scalars (applied to all elements) or 1D tensors matching the batch size
@@ -817,7 +1006,11 @@ def project_to_feasible_space_via_slsqp(
     Returns:
         A ``(batch_shape x) n x d``-dim tensor of projected values.
     """
-    if inequality_constraints is None and equality_constraints is None:
+    if (
+        inequality_constraints is None
+        and equality_constraints is None
+        and nonlinear_inequality_constraints is None
+    ):
         return X
 
     d = X.shape[-1]
@@ -841,10 +1034,13 @@ def project_to_feasible_space_via_slsqp(
                 ub[flat_idx] = X_fixed_flat[flat_idx]
 
     bounds_scipy = Bounds(lb=lb, ub=ub, keep_feasible=True)
-    constraints = make_scipy_linear_constraints(
-        shapeX=X.shape,
-        inequality_constraints=inequality_constraints,
-        equality_constraints=equality_constraints,
+    shapeX = _validate_linear_constraints_shape_input(X.shape)
+    constraints = list(
+        make_scipy_linear_constraints(
+            shapeX=shapeX,
+            inequality_constraints=inequality_constraints,
+            equality_constraints=equality_constraints,
+        )
     )
     # Define squared distance objective
     X_np = X.flatten().detach().cpu().numpy()
@@ -862,6 +1058,18 @@ def project_to_feasible_space_via_slsqp(
         .numpy()
         .flatten()
     )
+    if nonlinear_inequality_constraints:
+        f_np_wrapper = _get_f_np_wrapper_for_projection(
+            shapeX=shapeX, device=X.device, dtype=X.dtype
+        )
+        x0_tensor = torch.from_numpy(x0).to(device=X.device, dtype=X.dtype)
+        constraints += make_scipy_nonlinear_inequality_constraints(
+            nonlinear_inequality_constraints=nonlinear_inequality_constraints,
+            f_np_wrapper=f_np_wrapper,
+            x0=x0_tensor,
+            shapeX=shapeX,
+            validate_feasibility=False,
+        )
     # NOTE: A proper specialized QP solver would be a better choice here,
     # but we'd like to avoid adding dependency on additional packages.
     # SLSQP should be able to solve this reliably and quickly since the

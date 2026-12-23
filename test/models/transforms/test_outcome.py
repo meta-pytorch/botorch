@@ -617,10 +617,100 @@ class TestOutcomeTransforms(BotorchTestCase):
             self.assertEqual(stdvs.item(), 1.0)
             self.assertEqual(stdvs_sq.item(), 1.0)
 
+    def test_stratified_standardize_missing_tasks_per_batch(self) -> None:
+        for dtype in (torch.float, torch.double):
+            with self.subTest(dtype=dtype):
+                X = torch.tensor(
+                    [[0, 1, 0, 1], [0, 0, 0, 0], [1, 1, 1, 1]],
+                    dtype=dtype,
+                    device=self.device,
+                ).unsqueeze(-1)
+                Y = torch.tensor(
+                    [[1, 10, 3, 14], [2, 4, 6, 8], [20, 24, 28, 32]],
+                    dtype=dtype,
+                    device=self.device,
+                ).unsqueeze(-1)
+                Yvar = torch.full_like(Y, 0.25)
+                all_tasks = torch.tensor([0, 1], device=self.device)
+                transform = StratifiedStandardize(
+                    stratification_idx=-1,
+                    all_task_values=all_tasks,
+                    batch_shape=torch.Size([3]),
+                )
+                transformed, noise = transform(Y, Yvar, X)
+                transform.eval()
+                queries = X.new_tensor([0, 1]).view(1, 2, 1).expand(3, 2, 1)
+                mean = Y.new_tensor([[0.2, -0.3], [0.5, 0.9], [-0.4, 0.7]])
+                covariance = Y.new_tensor([[1.0, 0.2], [0.2, 0.7]]).expand(3, 2, 2)
+                posterior = transform.untransform_posterior(
+                    GPyTorchPosterior(MultivariateNormal(mean, covariance)),
+                    X=queries,
+                )
+                restored, restored_noise = transform.untransform(
+                    mean.unsqueeze(-1), Yvar[:, :2], X=queries
+                )
+                for batch in range(3):
+                    independent = StratifiedStandardize(
+                        stratification_idx=-1, all_task_values=all_tasks
+                    )
+                    expected, expected_noise = independent(
+                        Y[batch], Yvar[batch], X[batch]
+                    )
+                    independent.eval()
+                    self.assertAllClose(transformed[batch], expected)
+                    self.assertAllClose(noise[batch], expected_noise)
+                    expected_restored, expected_restored_noise = (
+                        independent.untransform(
+                            mean[batch].unsqueeze(-1), Yvar[batch, :2], X=queries[batch]
+                        )
+                    )
+                    self.assertAllClose(restored[batch], expected_restored)
+                    self.assertAllClose(restored_noise[batch], expected_restored_noise)
+                    expected_posterior = independent.untransform_posterior(
+                        GPyTorchPosterior(
+                            MultivariateNormal(mean[batch], covariance[batch])
+                        ),
+                        X=queries[batch],
+                    )
+                    self.assertAllClose(posterior.mean[batch], expected_posterior.mean)
+                    self.assertAllClose(
+                        posterior.mvn.covariance_matrix[batch],
+                        expected_posterior.mvn.covariance_matrix,
+                    )
+
     def test_log(self):
         ms = (1, 2)
         batch_shapes = (torch.Size(), torch.Size([2]))
         dtypes = (torch.float, torch.double)
+        for dtype, means, variances, expected in (
+            (
+                torch.float,
+                [1e-10, 1e20, 1e-25],
+                [1e-22, 1e38, 1e-30],
+                [0.01, 0.01, 1e20],
+            ),
+            (
+                torch.double,
+                [1e-100, 1e160, 1e-200],
+                [1e-202, 1e308, 1e-200],
+                [0.01, 1e-12, 1e200],
+            ),
+        ):
+            with self.subTest(dtype=dtype):
+                Y = torch.tensor([means], device=self.device, dtype=dtype)
+                Yvar = torch.tensor([variances], device=self.device, dtype=dtype)
+                tf = Log()
+                Y_tf, Yvar_tf = tf(Y=Y, Yvar=Yvar)
+                self.assertAllClose(Y_tf, Y.log())
+                self.assertAllClose(
+                    Yvar_tf,
+                    torch.tensor([expected], device=self.device, dtype=dtype),
+                    atol=0,
+                    rtol=1e-6,
+                )
+                Y_utf, Yvar_utf = tf.untransform(Y=Y_tf, Yvar=Yvar_tf)
+                self.assertAllClose(Y_utf, Y, atol=0, rtol=1e-5)
+                self.assertAllClose(Yvar_utf, Yvar, atol=0, rtol=1e-5)
 
         # test transform and untransform
         for m, batch_shape, dtype in itertools.product(ms, batch_shapes, dtypes):
@@ -1091,3 +1181,26 @@ class TestOutcomeTransforms(BotorchTestCase):
             Y_tf_subset, Yvar_tf_subset = tf_subset(Y[..., [0]], None)
             self.assertTrue(torch.equal(Y_tf_subset, Y_tf[..., [0]]))
             self.assertIsNone(Yvar_tf_subset)
+
+    def test_subset_output_with_outputs(self) -> None:
+        # `subset_output` must re-index `outputs` to positions in the subset.
+        Y = 1 + torch.rand(5, 3, device=self.device, dtype=torch.double)
+        for tf in (
+            Standardize(m=3, outputs=[2]),
+            Log(outputs=[2]),
+            Power(power=2.0, outputs=[2]),
+            Bilog(outputs=[2]),
+        ):
+            with self.subTest(tf=tf.__class__.__name__):
+                tf(Y)  # learn the means / stdvs of Standardize
+                tf.eval()
+                Y_tf, _ = tf(Y)
+                for idcs, expected in (([2], [0]), ([1, 2], [1]), ([2, 0], [0])):
+                    tf_subset = tf.subset_output(idcs=idcs)
+                    self.assertEqual(tf_subset._outputs, expected)
+                    Y_tf_subset, _ = tf_subset(Y[..., idcs])
+                    self.assertAllClose(Y_tf_subset, Y_tf[..., idcs])
+                    # re-fitting the subset transforms the same outcomes
+                    tf_subset.train()
+                    Y_tf_subset, _ = tf_subset(Y[..., idcs])
+                    self.assertAllClose(Y_tf_subset, Y_tf[..., idcs])

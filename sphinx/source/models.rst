@@ -54,6 +54,23 @@ Contextual GP Models with Context Rewards
 .. automodule:: botorch.models.contextual_multioutput
     :members:
 
+Empirical GP Models
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. automodule:: botorch.models.empirical_gps.empirical_1d_gp
+    :members:
+
+.. automodule:: botorch.models.empirical_gps.multioutput_empirical_1d_gp
+    :members:
+
+.. automodule:: botorch.models.empirical_gps.multitask_empirical_1d_gp
+    :members:
+
+.. automodule:: botorch.models.empirical_gps.em_empirical_gp
+    :members:
+
+.. automodule:: botorch.models.empirical_gps.em_coordinate_ascent
+    :members:
+
 Fully Bayesian GP Models
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 .. automodule:: botorch.models.fully_bayesian
@@ -127,6 +144,11 @@ Sparse Axis-Aligned Subspaces (SAAS) GP Models
 .. automodule:: botorch.models.map_saas
     :members:
 
+Top-Choice GP Models
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. automodule:: botorch.models.top_choice_gp
+    :members:
+
 Variational GP Models
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 .. automodule:: botorch.models.robust_relevance_pursuit_model
@@ -170,12 +192,18 @@ Kernels
 .. automodule:: botorch.models.kernels.heterogeneous_multitask
 .. autoclass:: MultiTaskConditionalKernel
 
+.. automodule:: botorch.models.kernels.integrated_white_noise
+.. autoclass:: IntegratedWhiteNoiseKernel
+
 Likelihoods
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 .. automodule:: botorch.models.likelihoods.pairwise
     :members:
 
 .. automodule:: botorch.models.likelihoods.sparse_outlier_noise
+    :members:
+
+.. automodule:: botorch.models.likelihoods.top_choice
     :members:
 
 Transforms
@@ -225,4 +253,9 @@ Priors
 Other Utilties
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 .. automodule:: botorch.models.utils.assorted
+    :members:
+
+Empirical GP Utilities
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. automodule:: botorch.models.empirical_gps.utils
     :members:

@@ -264,13 +264,13 @@ def t_batch_mode_transform(
 
     Example:
         >>> class ExampleClass:
-        >>>     @t_batch_mode_transform(expected_q=1)
-        >>>     def single_q_method(self, X):
-        >>>         ...
-        >>>
-        >>>     @t_batch_mode_transform()
-        >>>     def arbitrary_q_method(self, X):
-        >>>         ...
+        ...     @t_batch_mode_transform(expected_q=1)
+        ...     def single_q_method(self, X):
+        ...         ...
+        ...
+        ...     @t_batch_mode_transform()
+        ...     def arbitrary_q_method(self, X):
+        ...         ...
     """
 
     def decorator(
@@ -348,18 +348,19 @@ def average_over_ensemble_models(
         >>> class SimpleAcquisition:
         ...     def forward(self, X):
         ...         samples, obj = self._get_samples_and_objectives(X)
-        ...         # shape is ``sample_sample x batch_shape x ensemble_shape x q``
+        ...         # shape is ``sample_shape x batch_shape x ensemble_shape x q``
         ...         sample_acqvals = self._sample_forward(obj)
         ...         # return shape is ``batch_shape x ensemble_shape``
-        ...         return sample_acqvals.mean(dim=0).max(dim=-1)
+        ...         return sample_acqvals.max(dim=-1).values.mean(dim=0)
         ...
         >>> # With decorator, forward returns a ``batch_shape``-dim tensor
         >>> class EnsembleAcquisition:
         ...     @average_over_ensemble_models
         ...     def forward(self, X):
-        ...         ... # same as above
+        ...         samples, obj = self._get_samples_and_objectives(X)
+        ...         sample_acqvals = self._sample_forward(obj)
         ...         # return shape through decorator is ``batch_shape``
-        ...         return sample_acqvals.mean(dim=0).max(dim=-1)
+        ...         return sample_acqvals.max(dim=-1).values.mean(dim=0)
     """
 
     def decorated(acqf: AcquisitionFunction, X: Any, *args: Any, **kwargs: Any) -> Any:
@@ -387,15 +388,17 @@ def concatenate_pending_points(
 
     Example:
         >>> class ExampleAcquisitionFunction:
-        >>>     @concatenate_pending_points
-        >>>     @t_batch_mode_transform()
-        >>>     def forward(self, X):
-        >>>         ...
+        ...     @concatenate_pending_points
+        ...     @t_batch_mode_transform()
+        ...     def forward(self, X):
+        ...         ...
     """
 
     @wraps(method)
     def decorated(cls: Any, X: Tensor, **kwargs: Any) -> Any:
-        if cls.X_pending is not None:
+        if cls.X_pending is not None and getattr(
+            cls, "_should_concatenate_pending_points", True
+        ):
             X = torch.cat([X, match_batch_shape(cls.X_pending, X)], dim=-2)
         return method(cls, X, **kwargs)
 

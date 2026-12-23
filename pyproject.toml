@@ -24,7 +24,7 @@ dependencies = [
     "typing_extensions",
     "pyre_extensions",
     "gpytorch>=1.15.2",
-    "linear_operator>=0.6.1",
+    "linear_operator>=0.6.2",
     "torch>=2.4",
     "scipy",
     "multipledispatch",
@@ -40,18 +40,30 @@ pymoo = [
 # JAX/NumPyro are only needed to fit fully Bayesian models (e.g.
 # ``SaasFullyBayesianSingleTaskGP``), which run NUTS via NumPyro.
 fully_bayesian = [
-    "jax>=0.4.35,<0.10",
-    "jaxlib>=0.4.35,<0.10",
-    "numpyro>=0.18.0",
+    "jax>=0.7.0",
+    "jaxlib>=0.7.0",
+    "numpyro>=0.22.0",
+]
+
+# pandas/pyarrow are only needed by the LCBench benchmark data loader in
+# ``botorch.utils.lcbench``, which reads GZIP-compressed Parquet files.
+lcbench = [
+    "pandas",
+    "pyarrow",
+]
+
+pfns = [
+    "pfns",
+    "requests",
 ]
 
 test = [
     "botorch[fully_bayesian]",
+    "botorch[lcbench]",
     "pytest",
     "pytest-cov",
     "requests",
     "pymoo",
-    "pfns"
 ]
 
 dev = [
@@ -65,12 +77,14 @@ dev = [
 
 tutorials = [
     "botorch[fully_bayesian]",
+    "botorch[lcbench]",
     "cma",
     "jupyter",
     "matplotlib",
     "memory_profiler",
     "papermill",
     "pykeops",
+    "requests",
     "torchvision",
     "mdformat",
     "pandas",
@@ -85,7 +99,7 @@ Documentation = "https://botorch.org"
 Repository = "https://github.com/meta-pytorch/botorch"
 
 [tool.setuptools]
-packages.find.exclude = ["test", "test.*", "test_community.*"]
+packages.find.include = ["botorch", "botorch.*", "botorch_community", "botorch_community.*"]
 package-data.botorch = ["csrc/*.cpp"]
 
 [tool.setuptools_scm]

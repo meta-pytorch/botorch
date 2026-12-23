@@ -27,7 +27,11 @@ from botorch.acquisition.multi_objective.hypervolume_knowledge_gradient import (
 from botorch.exceptions import InputDataError, UnsupportedError
 from botorch.exceptions.errors import CandidateGenerationError
 from botorch.exceptions.warnings import OptimizationWarning
-from botorch.generation.gen import gen_candidates_scipy, TGenCandidates
+from botorch.generation.gen import (
+    _get_scipy_optimizer_settings,
+    gen_candidates_scipy,
+    TGenCandidates,
+)
 from botorch.logging import logger
 from botorch.optim.initializers import (
     gen_batch_initial_conditions,
@@ -126,24 +130,33 @@ class OptimizeAcqfInputs:
                     f"shape is {batch_initial_conditions_shape}."
                 )
 
-            if (
-                len(batch_initial_conditions_shape) == 2
-                and self.raw_samples is not None
-            ):
+            if len(batch_initial_conditions_shape) == 2:
                 warnings.warn(
-                    "If using a 2-dim `batch_initial_conditions` botorch will "
-                    "default to old behavior of ignoring `num_restarts` and just "
-                    "use the given `batch_initial_conditions` by setting "
-                    "`raw_samples` to None.",
-                    RuntimeWarning,
-                    stacklevel=3,
+                    "Passing 2-D `batch_initial_conditions` is deprecated. "
+                    "A 2-D input is treated as one joint starting batch "
+                    "with shape (1, q, d) by adding a leading restart axis. "
+                    "Pass a 3-D tensor of shape (num_restarts, q, d) instead. "
+                    "Use X.unsqueeze(0) for one joint q-point starting batch "
+                    "or X.unsqueeze(1) for multiple q=1 starting points.",
+                    DeprecationWarning,
+                    stacklevel=4,
                 )
-                # Use object.__setattr__ to bypass immutability and set a value
-                object.__setattr__(self, "raw_samples", None)
+                object.__setattr__(
+                    self,
+                    "batch_initial_conditions",
+                    self.batch_initial_conditions.unsqueeze(0),
+                )
+                if self.raw_samples is not None:
+                    warnings.warn(
+                        "Ignoring `raw_samples` for 2-D `batch_initial_conditions`. "
+                        "Only the provided joint starting batch will be used.",
+                        RuntimeWarning,
+                        stacklevel=3,
+                    )
+                    object.__setattr__(self, "raw_samples", None)
 
-            if (
-                len(batch_initial_conditions_shape) == 3
-                and batch_initial_conditions_shape[0] < self.num_restarts
+            elif (
+                batch_initial_conditions_shape[0] < self.num_restarts
                 and batch_initial_conditions_shape[-2] != self.q
                 and self.raw_samples is not None
             ):
@@ -370,10 +383,7 @@ def _optimize_acqf_batch(
     provided_initial_conditions = opt_inputs.batch_initial_conditions
     generated_initial_conditions = None
 
-    if (
-        provided_initial_conditions is not None
-        and len(provided_initial_conditions.shape) == 3
-    ):
+    if provided_initial_conditions is not None:
         required_num_restarts -= provided_initial_conditions.shape[0]
 
     if opt_inputs.raw_samples is not None and required_num_restarts > 0:
@@ -397,13 +407,22 @@ def _optimize_acqf_batch(
         generated_initial_conditions=generated_initial_conditions,
     )
 
+    # Only batched SLSQP can handle multiple restarts with nonlinear constraints.
+    supports_batching = not opt_inputs.nonlinear_inequality_constraints
+    if not supports_batching and opt_inputs.gen_candidates is gen_candidates_scipy:
+        _, _, why_not_fast_path = _get_scipy_optimizer_settings(
+            options={k: v for k, v in options.items() if k not in INIT_OPTION_KEYS},
+            timeout_sec=opt_inputs.timeout_sec,
+            fixed_features=opt_inputs.fixed_features,
+            inequality_constraints=opt_inputs.inequality_constraints,
+            equality_constraints=opt_inputs.equality_constraints,
+            nonlinear_inequality_constraints=(
+                opt_inputs.nonlinear_inequality_constraints
+            ),
+        )
+        supports_batching = not why_not_fast_path
     batch_limit: int = options.get(
-        "batch_limit",
-        (
-            opt_inputs.num_restarts
-            if not opt_inputs.nonlinear_inequality_constraints
-            else 1
-        ),
+        "batch_limit", opt_inputs.num_restarts if supports_batching else 1
     )
 
     gen_kwargs = {}
@@ -551,7 +570,7 @@ def _optimize_acqf_batch(
         nonlinear_inequality_constraints=nonlinear_inequality_constraints,
     )
     infeasible = ~is_feasible
-    if nonlinear_inequality_constraints is None and infeasible.any():
+    if infeasible.any():
         # Filter tensor-valued fixed features to match the infeasible subset.
         # This is needed because fixed_features may contain per-element tensor
         # values (e.g., from continuous_step in mixed optimization), and we
@@ -567,6 +586,7 @@ def _optimize_acqf_batch(
             bounds=opt_inputs.bounds,
             equality_constraints=equality_constraints,
             inequality_constraints=inequality_constraints,
+            nonlinear_inequality_constraints=nonlinear_inequality_constraints,
             fixed_features=fixed_features,
         )
         if opt_inputs.post_processing_func is not None:
@@ -710,9 +730,9 @@ def optimize_acqf(
             constraints, see the docstring of the ``inequality_constraints`` argument to
             ``optimize_acqf()``. The constraints will later be passed to the scipy
             solver. You need to pass in ``batch_initial_conditions`` in this case.
-            Using non-linear inequality constraints also requires that ``batch_limit``
-            is set to 1, which will be done automatically if not specified in
-            ``options``.
+            Batched SLSQP can optimize multiple restarts per call to
+            ``gen_candidates_scipy``, up to ``batch_limit``. When batched SLSQP is
+            unavailable, the optimizer defaults to ``batch_limit=1``.
         fixed_features: A map ``{feature_index: value}`` for features that
             should be fixed to a particular value during generation. The value
             can be a float, in which case the feature is fixed across the
@@ -724,8 +744,14 @@ def optimize_acqf(
         post_processing_func: A function that post-processes an optimization
             result appropriately (i.e., according to ``round-trip``
             transformations).
-        batch_initial_conditions: A tensor to specify the initial conditions. Set
-            this if you do not want to use default initialization strategy.
+        batch_initial_conditions: A ``(num_restarts, q, d)`` tensor of initial
+            conditions. Fewer restarts can be provided; for one-shot acquisition
+            functions, use the augmented ``q``. Passing a 2-D tensor ``X`` is
+            deprecated. It is treated as one joint starting batch of shape
+            ``(1, q, d)`` by adding a leading restart axis. Use ``X.unsqueeze(0)``
+            to make this explicit, or ``X.unsqueeze(1)`` for multiple ``q=1`` starts.
+            During the deprecation period, ``raw_samples`` is ignored for 2-D inputs.
+            With 3-D inputs, set ``raw_samples=None`` to use only the supplied starts.
         return_best_only: If False, outputs the solutions corresponding to all
             random restart initializations of the optimization.
         gen_candidates: A callable for generating candidates (and their associated
@@ -772,17 +798,16 @@ def optimize_acqf(
             values conditional on having observed candidates ``0,1,...,i-1``.
 
     Example:
+        >>> qLogEI = qLogExpectedImprovement(model, best_f=0.2)
+        >>> bounds = torch.tensor([[0.], [1.]])
         >>> # generate ``q=2`` candidates jointly using 20 random restarts
         >>> # and 512 raw samples
-        >>> candidates, acq_value = optimize_acqf(qEI, bounds, 2, 20, 512)
-
-        >>> generate ``q=3`` candidates sequentially using 15 random restarts
+        >>> candidates, acq_value = optimize_acqf(qLogEI, bounds, 2, 20, 512)
+        >>> # generate ``q=3`` candidates sequentially using 15 random restarts
         >>> # and 256 raw samples
-        >>> qEI = qExpectedImprovement(model, best_f=0.2)
-        >>> bounds = torch.tensor([[0.], [1.]])
         >>> candidates, acq_value_list = optimize_acqf(
-        >>>     qEI, bounds, 3, 15, 256, sequential=True
-        >>> )
+        ...     qLogEI, bounds, 3, 15, 256, sequential=True
+        ... )
     """
     # using a default of None simplifies unit testing
     if gen_candidates is None:
@@ -892,9 +917,11 @@ def optimize_acqf_cyclic(
         post_processing_func: A function that post-processes an optimization
             result appropriately (i.e., according to ``round-trip``
             transformations).
-        batch_initial_conditions: A tensor to specify the initial conditions.
-            If no initial conditions are provided, the default initialization will
-            be used.
+        batch_initial_conditions: A ``(num_restarts, 1, d)`` tensor of initial
+            conditions. Only supported when ``q=1``. For ``q > 1``, the first cycle
+            initializes candidates sequentially; use ``ic_generator`` to customize
+            initialization. See ``optimize_acqf`` for migration from deprecated 2-D
+            inputs.
         cyclic_options: Options for stopping criterion for outer cyclic optimization.
         ic_generator: Function for generating initial conditions. Not needed when
             ``batch_initial_conditions`` are provided. Defaults to
@@ -922,14 +949,13 @@ def optimize_acqf_cyclic(
             Returns ``None`` if ``return_acq_values=False``
 
     Example:
-        >>> # generate ``q=3`` candidates cyclically using 15 random restarts
+        >>> # generate ``q=3`` candidates cyclically using 15 random restarts,
         >>> # 256 raw samples, and 4 cycles
-        >>>
-        >>> qEI = qExpectedImprovement(model, best_f=0.2)
+        >>> qLogEI = qLogExpectedImprovement(model, best_f=0.2)
         >>> bounds = torch.tensor([[0.], [1.]])
         >>> candidates, acq_value_list = optimize_acqf_cyclic(
-        >>>     qEI, bounds, 3, 15, 256, cyclic_options={"maxiter": 4}
-        >>> )
+        ...     qLogEI, bounds, 3, 15, 256, cyclic_options={"maxiter": 4}
+        ... )
     """
     # Negative indices in fixed features
     if fixed_features is not None:
@@ -989,7 +1015,8 @@ def optimize_acqf_cyclic(
                 )
                 opt_inputs = dataclasses.replace(
                     opt_inputs,
-                    batch_initial_conditions=candidates[i].unsqueeze(0),
+                    batch_initial_conditions=candidates[i : i + 1].unsqueeze(0),
+                    raw_samples=None,  # Reuse the candidate without adding restarts.
                     sequential=False,
                     return_acq_values=True,  # Always need for stopping criterion
                 )
@@ -1019,6 +1046,7 @@ def optimize_acqf_list(
     ic_generator: TGenInitialConditions | None = None,
     ic_gen_kwargs: dict | None = None,
     return_acq_values: bool = True,
+    retry_on_optimization_warning: bool = True,
 ) -> tuple[Tensor, Tensor | None]:
     r"""Generate a list of candidates from a list of acquisition functions.
 
@@ -1054,9 +1082,9 @@ def optimize_acqf_list(
             constraints, see the docstring of the ``inequality_constraints`` argument to
             ``optimize_acqf()``. The constraints will later be passed to the scipy
             solver. You need to pass in ``batch_initial_conditions`` in this case.
-            Using non-linear inequality constraints also requires that ``batch_limit``
-            is set to 1, which will be done automatically if not specified in
-            ``options``.
+            Batched SLSQP can optimize multiple restarts per call to
+            ``gen_candidates_scipy``, up to ``batch_limit``. When batched SLSQP is
+            unavailable, the optimizer defaults to ``batch_limit=1``.
         fixed_features: A map ``{feature_index: value}`` for features that should
             be fixed to a particular value during generation.
         fixed_features_list: A list of maps ``{feature_index: value}``. The i-th
@@ -1073,6 +1101,10 @@ def optimize_acqf_list(
         ic_gen_kwargs: Additional keyword arguments passed to function specified by
             ``ic_generator``
         return_acq_values: Return acquisition values.
+        retry_on_optimization_warning: Whether to retry candidate generation with a new
+            set of initial conditions if it fails with an `OptimizationWarning`.
+            Forwarded to each per-acquisition-function `optimize_acqf` /
+            `optimize_acqf_mixed` call.
 
     Returns:
         A two-element tuple containing
@@ -1115,6 +1147,7 @@ def optimize_acqf_list(
                 ic_generator=ic_generator,
                 ic_gen_kwargs=ic_gen_kwargs,
                 return_acq_values=return_acq_values,
+                retry_on_optimization_warning=retry_on_optimization_warning,
             )
         else:
             ic_gen_kwargs = ic_gen_kwargs or {}
@@ -1134,6 +1167,7 @@ def optimize_acqf_list(
                 return_acq_values=return_acq_values,
                 sequential=False,
                 ic_generator=ic_generator,
+                retry_on_optimization_warning=retry_on_optimization_warning,
                 **ic_gen_kwargs,
             )
         candidate_list.append(candidate)
@@ -1207,8 +1241,9 @@ def optimize_acqf_mixed(
         post_processing_func: A function that post-processes an optimization
             result appropriately (i.e., according to ``round-trip``
             transformations).
-        batch_initial_conditions: A tensor to specify the initial conditions. Set
-            this if you do not want to use default initialization strategy.
+        batch_initial_conditions: A ``(num_restarts, 1, d)`` tensor of initial
+            conditions for the individual candidate optimizations. See
+            ``optimize_acqf`` for migration from deprecated 2-D inputs.
         return_best_only: If False, outputs the solutions corresponding to all
             random restart initializations of the optimization. Setting this keyword
             to False is only allowed for ``q=1``. Defaults to True.

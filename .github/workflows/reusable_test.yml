@@ -19,8 +19,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ["ubuntu-latest", "macos-14", "windows-latest"]
-        python-version: ["3.11", "3.14"]
+        os: ["ubuntu-latest", "macos-15", "windows-latest"]
+        python-version: ["3.11", "3.15"]
     env:
       # `uv pip ...` requires venv by default. This skips that requirement.
       UV_SYSTEM_PYTHON: 1
@@ -56,3 +56,16 @@ jobs:
         fail_ci_if_error: true
         token: ${{ secrets.CODECOV_TOKEN }}
         files: ./botorch_cov.xml,./botorch_community_cov.xml
+    - name: Install optional PFNs integration
+      id: install_pfns
+      continue-on-error: true
+      timeout-minutes: 5
+      run: uv pip install ".[pfns]"
+    - name: Report unavailable PFNs integration
+      if: steps.install_pfns.outcome == 'failure'
+      run: echo "::warning::PFNs could not be installed; skipping the PFN checkpoint integration test."
+    - name: Test PFNs checkpoint integration
+      if: steps.install_pfns.outcome == 'success'
+      run: |
+        python -c "import pfns"
+        pytest -ra test_community/models/test_prior_fitted_network.py::TestPriorFittedNetwork::test_unpack_checkpoint

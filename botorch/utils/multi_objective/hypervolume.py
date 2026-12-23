@@ -17,15 +17,35 @@ References
     H. Ishibuchi, N. Akedo, and Y. Nojima. A many-objective test problem
     for visually examining diversity maintenance behavior in a decision
     space. Proc. 13th Annual Conf. Genetic Evol. Comput., 2011.
+
+.. [While2006]
+    L. While, P. Hingston, L. Barone, and S. Huband. A faster algorithm for
+    calculating hypervolume. IEEE Transactions on Evolutionary Computation,
+    10(1):29-38, 2006.
+
+.. [While2012]
+    L. While, L. Bradstreet, and L. Barone. A fast way of calculating exact
+    hypervolumes. IEEE Transactions on Evolutionary Computation, 16(1):86-95,
+    2012.
+
+.. [Beume2009]
+    N. Beume, C. M. Fonseca, M. Lopez-Ibanez, L. Paquete, and J. Vahrenhold.
+    On the complexity of computing the hypervolume indicator. IEEE Transactions
+    on Evolutionary Computation, 13(5):1075-1082, 2009.
 """
 
 from __future__ import annotations
 
 import random
 import warnings
+from bisect import bisect_left
 from collections.abc import Callable
 from copy import deepcopy
+from fractions import Fraction
 from itertools import combinations
+from math import isfinite, prod
+from operator import itemgetter
+from typing import TypeVar
 
 import torch
 from botorch.acquisition.cached_cholesky import CachedCholeskyMCSamplerMixin
@@ -61,6 +81,7 @@ from torch import Tensor
 
 
 MIN_Y_RANGE = 1e-7
+_SweepScalar = TypeVar("_SweepScalar", float, Fraction)
 
 
 def infer_reference_point(
@@ -151,15 +172,36 @@ def infer_reference_point(
 
 
 class Hypervolume:
-    r"""Hypervolume computation dimension sweep algorithm from [Fonseca2006]_.
+    r"""Exact hypervolume computation.
 
-    Adapted from Simon Wessing's implementation of the algorithm
-    (Variant 3, Version 1.2) in [Fonseca2006]_ in PyMOO:
+    Maximization is assumed. Points that do not strictly dominate the reference
+    point in all objectives add no volume and are ignored; dominated and
+    duplicate points are allowed. If any other point has an infinite objective
+    value, the hypervolume is infinite.
+
+    The algorithm depends on the number of objectives ``m``:
+
+    - ``m = 2``: the points are sorted by the first objective and the dominated
+      area is accumulated using a running maximum of the second objective,
+      in ``O(n log n)`` time.
+    - ``m = 3``: a dimension sweep along the last objective that keeps the
+      two-dimensional front of the points swept so far in a sorted list
+      [Fonseca2006]_, [Beume2009]_. This takes ``O(n log n)`` comparisons.
+    - ``m > 3``: the hypervolume is computed by slicing along the last objective
+      [While2006]_, i.e. as the sum of the ``(m - 1)``-dimensional hypervolumes
+      of the slices. The front of each slice is kept between slices, and its
+      hypervolume is updated with the exclusive contribution of each new point
+      [While2012]_, recursing down to the three-dimensional sweep.
+
+    The computation is not differentiable. For ``m = 2``, it runs on the device
+    and in the dtype of the inputs. For ``m >= 3``, it runs in Python on a copy of
+    the points, in double precision.
+
+    ``_hv_recursive`` and ``_initialize_multilist`` hold the previous
+    implementation, adapted from Simon Wessing's implementation of the
+    algorithm (Variant 3, Version 1.2) in [Fonseca2006]_ in PyMOO:
     https://github.com/msu-coinlab/pymoo/blob/master/pymoo/vendor/hv.py
-
-    Maximization is assumed.
-
-    TODO: write this in C++ for faster looping.
+    They are no longer used by ``compute``.
     """
 
     def __init__(self, ref_point: Tensor) -> None:
@@ -207,21 +249,42 @@ class Hypervolume:
             raise BotorchTensorDimensionError(
                 f"pareto_Y must have exactly two dimensions, got {pareto_Y.ndim}."
             )
-        # This assumes maximization, but internally flips the sign of the pareto front
-        # and the reference point and computes hypervolume for the minimization problem.
-        pareto_Y = -pareto_Y
-        better_than_ref = (pareto_Y <= self._ref_point).all(dim=-1)
-        pareto_Y = pareto_Y[better_than_ref]
-        # shift the pareto front so that reference point is all zeros
-        pareto_Y = pareto_Y - self._ref_point
-        self._initialize_multilist(pareto_Y)
-        bounds = torch.full_like(self._ref_point, float("-inf"))
-        return self._hv_recursive(
-            i=self._ref_point.shape[0] - 1, n_pareto=pareto_Y.shape[0], bounds=bounds
-        )
+        ref_point = self.ref_point
+        pareto_Y = pareto_Y.detach()
+        # A point that does not strictly dominate the reference point in all
+        # objectives only dominates a set of measure zero, so it can be dropped.
+        better_than_ref = (pareto_Y > ref_point).all(dim=-1)
+        # shift the points so that the reference point is the origin
+        pareto_Y = pareto_Y[better_than_ref] - ref_point
+        n, m = pareto_Y.shape
+        if n == 0:
+            return 0.0
+        elif torch.isinf(pareto_Y).any():
+            # The box between the reference point and such a point is unbounded.
+            return float("inf")
+        elif m == 1:
+            return pareto_Y.max().item()
+        elif m == 2:
+            return _compute_hypervolume_2d(pareto_Y)
+        points = sorted(pareto_Y.tolist(), key=itemgetter(m - 1), reverse=True)
+        volume = float(_hypervolume_sweep(points=points, m=m))
+        if isfinite(volume):
+            return volume
+
+        # A slice can overflow even when its contribution to the total volume
+        # fits in a float. Retry with exact arithmetic before rounding the result.
+        exact_points = [[Fraction(value) for value in point] for point in points]
+        exact_volume = _hypervolume_sweep(points=exact_points, m=m)
+        try:
+            return float(exact_volume)
+        except OverflowError:
+            return float("inf")
 
     def _hv_recursive(self, i: int, n_pareto: int, bounds: Tensor) -> float:
         r"""Recursive method for hypervolume calculation.
+
+        This is the previous implementation from [Fonseca2006]_, which is no longer
+        used by ``compute``.
 
         This assumes minimization (internally).
 
@@ -321,6 +384,136 @@ class Hypervolume:
         for i in range(m):
             sort_by_dimension(nodes, i)
             self.list.extend(nodes, i)
+
+
+def _compute_hypervolume_2d(Y: Tensor) -> float:
+    r"""Compute the hypervolume of a set of points in two dimensions.
+
+    Args:
+        Y: A ``n x 2``-dim tensor of non-negative points, i.e. the points have
+            been shifted so that the reference point is the origin. The points
+            do not need to be non-dominated.
+
+    Returns:
+        The hypervolume.
+    """
+    # Sort by the first objective in decreasing order. The running maximum of the
+    # second objective is then the height of the dominated region at each point.
+    order = torch.argsort(Y[:, 0], descending=True)
+    y_max = Y[order, 1].cummax(dim=0).values
+    dy = torch.diff(y_max, prepend=y_max.new_zeros(1))
+    return (Y[order, 0] * dy).sum().item()
+
+
+def _hypervolume_sweep_3d(points: list[list[_SweepScalar]]) -> float | Fraction:
+    r"""Compute the hypervolume of a set of points in three dimensions.
+
+    This sweeps along the third objective in decreasing order and keeps the
+    two-dimensional front of the points swept so far in sorted lists, with the
+    first objective increasing and the second objective decreasing
+    [Fonseca2006]_, [Beume2009]_.
+
+    Args:
+        points: A list of ``n`` non-negative points, sorted by their third
+            objective in decreasing order. Only the first three objectives of
+            each point are used.
+
+    Returns:
+        The hypervolume.
+    """
+    xs: list[_SweepScalar] = []
+    ys: list[_SweepScalar] = []
+    area: float | Fraction = 0
+    volume: float | Fraction = 0
+    n = len(points)
+    for i in range(n):
+        point = points[i]
+        x, y = point[0], point[1]
+        # ``j`` is the index of the first point on the front with ``x_j >= x``.
+        # It has the largest ``y`` among those points.
+        j = bisect_left(xs, x)
+        n_front = len(xs)
+        # If ``ys[j] >= y``, the point is weakly dominated by the front and does
+        # not change the area.
+        if j == n_front or ys[j] < y:
+            # Add the area of the region dominated by the point but not by the
+            # front, walking left over the points on the front that it dominates.
+            height = ys[j] if j < n_front else 0
+            # a point with ``x_j == x`` and ``y_j < y`` is dominated, too
+            end = j + 1 if j < n_front and xs[j] == x else j
+            right = x
+            k = j - 1
+            while k >= 0 and ys[k] <= y:
+                area += (right - xs[k]) * (y - height)
+                height = ys[k]
+                right = xs[k]
+                k -= 1
+            area += (right - (xs[k] if k >= 0 else 0)) * (y - height)
+            # replace the dominated points on the front with the new point
+            xs[k + 1 : end] = [x]
+            ys[k + 1 : end] = [y]
+        z_next = points[i + 1][2] if i + 1 < n else 0
+        volume += area * (point[2] - z_next)
+    return volume
+
+
+def _hypervolume_sweep(points: list[list[_SweepScalar]], m: int) -> float | Fraction:
+    r"""Compute the hypervolume of a set of points in ``m >= 3`` dimensions.
+
+    This slices along objective ``m - 1`` [While2006]_: the points are swept in
+    decreasing order of that objective, and the hypervolume is the sum of the
+    ``(m - 1)``-dimensional hypervolumes of the points swept so far, each
+    multiplied by the thickness of its slice. The ``(m - 1)``-dimensional
+    hypervolume is not recomputed for every slice. Instead, the non-dominated
+    points of the slice are kept between slices, and the hypervolume is updated
+    with the exclusive contribution of each new point. That is the volume
+    dominated by the new point minus the hypervolume of the points of the slice
+    limited to the box dominated by the new point [While2012]_. The limited
+    points are often dominated by each other, which keeps the recursion small.
+    The recursion ends with ``_hypervolume_sweep_3d``.
+
+    Args:
+        points: A list of ``n`` positive points, sorted by objective ``m - 1``
+            in decreasing order. Only the first ``m`` objectives of each point
+            are used.
+        m: The number of objectives.
+
+    Returns:
+        The hypervolume.
+    """
+    if m == 3:
+        return _hypervolume_sweep_3d(points=points)
+    k = m - 1
+    key = itemgetter(k - 1)
+    # the points of the current slice that are not weakly dominated by another
+    # point of the slice, in the first ``k`` objectives
+    front: list[list[_SweepScalar]] = []
+    area: float | Fraction = 0
+    volume: float | Fraction = 0
+    n = len(points)
+    for i in range(n):
+        point = points[i]
+        new = point[:k]
+        # the points of the slice, limited to the box dominated by the new point
+        limited = [list(map(min, other, new)) for other in front]
+        # If a point of the slice weakly dominates the new point, the new point
+        # does not change the area of this or any later slice.
+        if new not in limited:
+            if limited:
+                # drop the points of the slice that the new point dominates
+                front = [
+                    other
+                    for other, other_limited in zip(front, limited)
+                    if other_limited != other
+                ]
+                limited.sort(key=key, reverse=True)
+                area += prod(new) - _hypervolume_sweep(points=limited, m=k)
+            else:
+                area += prod(new)
+            front.append(new)
+        z_next = points[i + 1][m - 1] if i + 1 < n else 0
+        volume += area * (point[m - 1] - z_next)
+    return volume
 
 
 def sort_by_dimension(nodes: list[Node], i: int) -> None:
@@ -523,6 +716,7 @@ class NoisyExpectedHypervolumeMixin(CachedCholeskyMCSamplerMixin):
         incremental_nehvi: bool = True,
         cache_root: bool | None = None,
         marginalize_dim: int | None = None,
+        fat: list[bool | None] | bool = False,
     ):
         """Initialize a mixin that contains functions for the batched Pareto-frontier
         partitioning used by the noisy hypervolume-improvement-based acquisition
@@ -574,8 +768,13 @@ class NoisyExpectedHypervolumeMixin(CachedCholeskyMCSamplerMixin):
                 decomposition over ``X_baseline`` and use low-rank updates.
             marginalize_dim: A batch dimension that should be marginalized. For example,
                 this is useful when using a batched fully Bayesian model.
+            fat: The per-constraint setting of the feasibility indicator, see
+                ``compute_smoothed_feasibility_indicator``. A constraint with
+                ``None`` delivers a probability of feasibility; a baseline point is
+                considered feasible under it if the probability is at least 0.5.
         """
         super().__init__(model=model, cache_root=cache_root, sampler=sampler)
+        self.fat = fat
         if len(ref_point) < 2:
             raise ValueError(
                 "NoisyExpectedHypervolumeMixin supports m>=2 outcomes "
@@ -598,6 +797,7 @@ class NoisyExpectedHypervolumeMixin(CachedCholeskyMCSamplerMixin):
                 constraints=constraints,
                 ref_point=ref_point,
                 marginalize_dim=marginalize_dim,
+                fat=fat,
             )
 
         self.alpha = alpha
@@ -633,19 +833,21 @@ class NoisyExpectedHypervolumeMixin(CachedCholeskyMCSamplerMixin):
         # Base sampler is initialized in _set_cell_bounds.
         self.base_sampler = None
 
-        # is this called twice, once here, once in MultiObjectiveMCAcquisitionFunction?
+        # For incremental NEHVI with enough pending points to cache, initialize the
+        # first decomposition directly over B + P. All other cases need a valid
+        # baseline-only decomposition before applying the complete pending set.
+        can_initialize_with_pending = (
+            X_pending is not None
+            and self.cache_pending
+            and self.incremental_nehvi
+            and X_pending.shape[-2] > self._max_iep
+        )
+        if not can_initialize_with_pending:
+            self._set_cell_bounds()
         if X_pending is not None:
-            # This will call self._set_cell_bounds if the number of pending
-            # points is greater than self._max_iep.
             self.set_X_pending(X_pending)
-        # In the case that X_pending is not None, but there are fewer than
-        # max_iep pending points, the box decompositions are not performed in
-        # set_X_pending. Therefore, we need to perform a box decomposition over
-        # f(X_baseline) here.
-        if X_pending is None or X_pending.shape[-2] <= self._max_iep:
-            self._set_cell_bounds(num_new_points=X_baseline.shape[0])
 
-        # Set q_in=-1 to so that self.sampler is updated at the next forward call.
+        # Set q_in=-1 so that self.sampler is updated at the next forward call.
         self.q_in = -1
 
     @property
@@ -653,8 +855,11 @@ class NoisyExpectedHypervolumeMixin(CachedCholeskyMCSamplerMixin):
         r"""Return X_baseline augmented with pending points cached using CBD."""
         return self._X_baseline_and_pending
 
-    def _compute_initial_hvs(self, obj: Tensor, feas: Tensor | None = None) -> None:
-        r"""Compute hypervolume dominated by f(X_baseline) under each sample.
+    def _compute_baseline_hvs(self, obj: Tensor, feas: Tensor | None = None) -> None:
+        r"""Cache the baseline-only hypervolume reference for non-incremental NEHVI.
+
+        This is computed exactly once from samples at ``_X_baseline`` before pending
+        points are cached. It intentionally remains fixed across pending-set updates.
 
         Args:
             obj: A ``(sample_shape * batch_shape) x n x m``-dim tensor of samples
@@ -662,7 +867,7 @@ class NoisyExpectedHypervolumeMixin(CachedCholeskyMCSamplerMixin):
             feas: ``(sample_shape * batch_shape) x n``-dim tensor of samples
                 of feasibility indicators.
         """
-        initial_hvs = []
+        baseline_hvs = []
         for i, sample in enumerate(obj):
             if self.constraints is not None:
                 sample = sample[feas[i]]
@@ -671,22 +876,22 @@ class NoisyExpectedHypervolumeMixin(CachedCholeskyMCSamplerMixin):
                 Y=sample,
             )
             hv = dominated_partitioning.compute_hypervolume()
-            initial_hvs.append(hv)
+            baseline_hvs.append(hv)
         self.register_buffer(
-            "_initial_hvs",
-            torch.tensor(initial_hvs, dtype=obj.dtype, device=obj.device).view(
+            "_baseline_hvs",
+            torch.tensor(baseline_hvs, dtype=obj.dtype, device=obj.device).view(
                 self._batch_sample_shape
             ),
         )
 
-    def _set_cell_bounds(self, num_new_points: int) -> None:
+    def _set_cell_bounds(self, num_appended_points: int | None = None) -> None:
         r"""Compute the box decomposition under each posterior sample.
 
         Args:
-            num_new_points: The number of new points (beyond the points
-                in X_baseline) that were used in the previous box decomposition.
-                In the first box decomposition, this should be the number of points
-                in X_baseline.
+            num_appended_points: The number of points appended since the previous
+                valid decomposition. If None, this is an initial decomposition or a
+                full rebuild, so all points in ``X_baseline`` are treated as new for
+                sampler synchronization.
         """
         if self.X_baseline.shape[0] > 0:
             with torch.no_grad():
@@ -700,7 +905,12 @@ class NoisyExpectedHypervolumeMixin(CachedCholeskyMCSamplerMixin):
             else:
                 samples = self.base_sampler(posterior)
             n_w = posterior._extended_shape()[-2] // self.X_baseline.shape[-2]
-            self._set_sampler(q_in=num_new_points * n_w, posterior=posterior)
+            num_sampler_points = (
+                self.X_baseline.shape[-2]
+                if num_appended_points is None
+                else num_appended_points
+            )
+            self._set_sampler(q_in=num_sampler_points * n_w, posterior=posterior)
             # cache posterior
             if self._cache_root:
                 # Note that this implicitly uses LinearOperator's caching to check if
@@ -729,7 +939,7 @@ class NoisyExpectedHypervolumeMixin(CachedCholeskyMCSamplerMixin):
             feas = None
         else:
             feas = compute_feasibility_indicator(
-                constraints=self.constraints, samples=samples
+                constraints=self.constraints, samples=samples, fat=self.fat
             )
 
         self._batch_sample_shape = obj.shape[:-2]
@@ -740,8 +950,14 @@ class NoisyExpectedHypervolumeMixin(CachedCholeskyMCSamplerMixin):
         if feas is not None:
             feas = feas.view(new_batch_shape, *feas.shape[-1:])
 
-        if self.partitioning is None and not self.incremental_nehvi:
-            self._compute_initial_hvs(obj=obj, feas=feas)
+        # Non-incremental NEHVI measures total improvement relative to HV(f(B)).
+        # Cache this baseline-only reference exactly once, before adding pending points.
+        if not hasattr(self, "_baseline_hvs") and not self.incremental_nehvi:
+            if obj.shape[-2] != self._X_baseline.shape[-2]:
+                raise RuntimeError(
+                    "_baseline_hvs must be computed from the observed baseline only."
+                )
+            self._compute_baseline_hvs(obj=obj, feas=feas)
 
         if self.ref_point.shape[-1] > 2:
             # the partitioning algorithms run faster on the CPU
@@ -751,12 +967,15 @@ class NoisyExpectedHypervolumeMixin(CachedCholeskyMCSamplerMixin):
             if feas is not None:
                 feas_cpu = feas.cpu()
                 obj_cpu = [obj_cpu[i][feas_cpu[i]] for i in range(obj.shape[0])]
-            partitionings = []
-            for sample in obj_cpu:
-                partitioning = self.p_class(
-                    ref_point=ref_point_cpu, Y=sample, **self.p_kwargs
+            if self.p_class is FastNondominatedPartitioning:
+                partitionings = FastNondominatedPartitioning.from_outcomes_list(
+                    ref_point=ref_point_cpu, Ys=obj_cpu
                 )
-                partitionings.append(partitioning)
+            else:
+                partitionings = [
+                    self.p_class(ref_point=ref_point_cpu, Y=sample, **self.p_kwargs)
+                    for sample in obj_cpu
+                ]
             self.partitioning = BoxDecompositionList(*partitionings)
         else:
             # use batched partitioning
@@ -777,16 +996,21 @@ class NoisyExpectedHypervolumeMixin(CachedCholeskyMCSamplerMixin):
         self.register_buffer("cell_lower_bounds", cell_bounds[0])
         self.register_buffer("cell_upper_bounds", cell_bounds[1])
 
+    @staticmethod
+    def _is_prefix(X_prefix: Tensor, X: Tensor) -> bool:
+        r"""Return whether ``X_prefix`` is an exact pointwise prefix of ``X``."""
+        n = X_prefix.shape[-2]
+        return n <= X.shape[-2] and torch.equal(X_prefix, X[..., :n, :])
+
     def set_X_pending(self, X_pending: Tensor | None = None) -> None:
-        r"""Informs the acquisition function about pending design points.
+        r"""Replace the complete set of pending design points.
 
         Args:
             X_pending: ``n x d`` Tensor with ``n`` ``d``-dim design points that have
                 been submitted for evaluation but have not yet been evaluated.
         """
-        if X_pending is None:
-            self.X_pending = None
-        else:
+        old_X_pending = self.X_pending
+        if X_pending is not None:
             if X_pending.requires_grad:
                 warnings.warn(
                     "Pending points require a gradient but the acquisition function"
@@ -794,28 +1018,68 @@ class NoisyExpectedHypervolumeMixin(CachedCholeskyMCSamplerMixin):
                     BotorchWarning,
                     stacklevel=2,
                 )
-            self.X_pending = X_pending.detach().clone()
-            if self.cache_pending:
-                X_baseline = torch.cat([self._X_baseline, X_pending], dim=-2)
-                # Number of new points is the total number of points minus
-                # (the number of previously cached pending points plus the
-                # of number of baseline points).
-                num_new_points = X_baseline.shape[0] - self.X_baseline.shape[0]
-                if num_new_points > 0:
-                    if num_new_points > self._max_iep:
-                        # Set the new baseline points to include pending points.
-                        self.register_buffer("_X_baseline_and_pending", X_baseline)
-                        # Recompute box decompositions.
-                        self._set_cell_bounds(num_new_points=num_new_points)
-                        if not self.incremental_nehvi:
-                            self._prev_nehvi = (
-                                (self._hypervolumes - self._initial_hvs)
-                                .clamp_min(0.0)
-                                .mean()
-                            )
-                        # Set q_in=-1 to so that self.sampler is updated at the next
-                        # forward call.
-                        self.q_in = -1
+            X_pending = X_pending.detach().clone()
+        self.X_pending = X_pending
+
+        if old_X_pending is None and X_pending is None:
+            return
+        if (
+            old_X_pending is not None
+            and X_pending is not None
+            and torch.equal(old_X_pending, X_pending)
+        ):
+            return
+        if not self.cache_pending:
+            return
+
+        empty_pending = self._X_baseline[..., :0, :]
+        old_pending = old_X_pending if old_X_pending is not None else empty_pending
+        new_pending = X_pending if X_pending is not None else empty_pending
+        num_baseline = self._X_baseline.shape[-2]
+        cached_pending = self.X_baseline[..., num_baseline:, :]
+        is_append_only = self._is_prefix(
+            X_prefix=cached_pending, X=old_pending
+        ) and self._is_prefix(X_prefix=old_pending, X=new_pending)
+
+        if is_append_only:
+            num_uncached = new_pending.shape[-2] - cached_pending.shape[-2]
+            if num_uncached <= self._max_iep:
+                return
+            X_baseline = torch.cat([self._X_baseline, new_pending], dim=-2)
+            self.register_buffer("_X_baseline_and_pending", X_baseline)
+            if self.partitioning is None:
+                self._set_cell_bounds()
+            else:
+                self._set_cell_bounds(num_appended_points=num_uncached)
+        else:
+            # Replacement-like transitions invalidate every cache derived from the
+            # previous pending set. Cache the new set only when its dynamic suffix
+            # would exceed max_iep.
+            # Preserve common random numbers for the observed baseline while the
+            # sampler is resized to the replacement pending set. Keep _baseline_hvs:
+            # it depends only on the observed baseline, not on pending points.
+            self.partitioning = None
+            if hasattr(self, "_baseline_L"):
+                del self._baseline_L
+            self.q_in = -1
+            self.q_out = -1
+            self._prev_nehvi = torch.zeros_like(self._prev_nehvi)
+            pending_to_cache = (
+                new_pending if new_pending.shape[-2] > self._max_iep else empty_pending
+            )
+            X_baseline = torch.cat([self._X_baseline, pending_to_cache], dim=-2)
+            self.register_buffer("_X_baseline_and_pending", X_baseline)
+            self._set_cell_bounds()
+
+        # _prev_nehvi stores only the contribution from cached pending points.
+        # Dynamic pending points (at or below max_iep) remain in the forward q-batch,
+        # so adding their contribution here would count them twice.
+        if not self.incremental_nehvi and new_pending.shape[-2] > self._max_iep:
+            self._prev_nehvi = (
+                (self._hypervolumes - self._baseline_hvs).clamp_min(0.0).mean()
+            )
+        # Set q_in=-1 so that self.sampler is updated at the next forward call.
+        self.q_in = -1
 
     @property
     def _hypervolumes(self) -> Tensor:
@@ -844,22 +1108,21 @@ class NoisyExpectedHypervolumeMixin(CachedCholeskyMCSamplerMixin):
             the ``batch_shape x (q + num_uncached_pending) x d`` X tensor including any
             pending observations that have not been cached.
         """
-        # Manually concatenate pending points only if:
-        # - pending points are not cached, or
-        # - number of pending points is less than max_iep
-        if self.X_pending is not None:
-            num_pending = self.X_pending.shape[-2]
-            num_X_baseline = self._X_baseline.shape[-2]
-            num_X_baseline_and_cached_pending = self.X_baseline.shape[-2]
-            num_uncached_pending = (
-                (num_pending + num_X_baseline - num_X_baseline_and_cached_pending)
-                if self.cache_pending
-                else num_pending
-            )
-            X_pending_uncached = self.X_pending[
-                ..., num_pending - num_uncached_pending :, :
-            ]
-            X = torch.cat([X, match_batch_shape(X_pending_uncached, X)], dim=-2)
+        num_cached_pending = self.X_baseline.shape[-2] - self._X_baseline.shape[-2]
+        if self.X_pending is None:
+            if num_cached_pending != 0:
+                raise RuntimeError("Cached pending points exist without X_pending.")
+        else:
+            if num_cached_pending > self.X_pending.shape[-2] or not self._is_prefix(
+                X_prefix=self.X_baseline[..., self._X_baseline.shape[-2] :, :],
+                X=self.X_pending,
+            ):
+                raise RuntimeError(
+                    "Cached pending points must be an exact prefix of X_pending."
+                )
+            X_pending_uncached = self.X_pending[..., num_cached_pending:, :]
+            if X_pending_uncached.shape[-2] > 0:
+                X = torch.cat([X, match_batch_shape(X_pending_uncached, X)], dim=-2)
         X_full = torch.cat([match_batch_shape(self.X_baseline, X), X], dim=-2)
         # NOTE: To ensure that we correctly sample ``f(X)`` from the joint distribution
         # ``f((X_baseline, X)) ~ P(f | D)``, it is critical to compute the joint
