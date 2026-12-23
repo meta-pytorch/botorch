@@ -200,14 +200,22 @@ class TestSampleUtils(BotorchTestCase):
                     torch.tensor([3], **tkwargs),
                     torch.tensor([4], **tkwargs),
                     3,
-                )
+                ),
+                # Repeated indices contribute to the same coefficient.
+                (
+                    torch.tensor([0, -1, 0], device=self.device),
+                    torch.tensor([1.0, 2.0, -0.5], **tkwargs),
+                    0.25,
+                ),
             ]
             (A, b) = sparse_to_dense_constraints(
                 d=4, constraints=inequality_constraints
             )
-            expected_A = torch.tensor([[0.0, 0.0, 0.0, 4.0]], **tkwargs)
+            expected_A = torch.tensor(
+                [[0.0, 0.0, 0.0, 4.0], [0.5, 0.0, 0.0, 2.0]], **tkwargs
+            )
             self.assertTrue(torch.equal(A, expected_A))
-            expected_b = torch.tensor([[3.0]], **tkwargs)
+            expected_b = torch.tensor([[3.0], [0.25]], **tkwargs)
             self.assertTrue(torch.equal(b, expected_b))
 
     def test_normalize_sparse_linear_constraints(self):
