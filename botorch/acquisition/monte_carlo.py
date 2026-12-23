@@ -361,8 +361,8 @@ class qExpectedImprovement(SampleReducingMCAcquisitionFunction):
 
     Example:
         >>> model = SingleTaskGP(train_X, train_Y)
-        >>> best_f = train_Y.max()[0]
-        >>> sampler = SobolQMCNormalSampler(1024)
+        >>> best_f = train_Y.max()
+        >>> sampler = SobolQMCNormalSampler(torch.Size([1024]))
         >>> qEI = qExpectedImprovement(model, best_f, sampler)
         >>> qei = qEI(test_X)
 
@@ -459,7 +459,7 @@ class qNoisyExpectedImprovement(
 
     Example:
         >>> model = SingleTaskGP(train_X, train_Y)
-        >>> sampler = SobolQMCNormalSampler(1024)
+        >>> sampler = SobolQMCNormalSampler(torch.Size([1024]))
         >>> qNEI = qNoisyExpectedImprovement(model, train_X, sampler)
         >>> qnei = qNEI(test_X)
 
@@ -702,8 +702,8 @@ class qProbabilityOfImprovement(SampleReducingMCAcquisitionFunction):
 
     Example:
         >>> model = SingleTaskGP(train_X, train_Y)
-        >>> best_f = train_Y.max()[0]
-        >>> sampler = SobolQMCNormalSampler(1024)
+        >>> best_f = train_Y.max()
+        >>> sampler = SobolQMCNormalSampler(torch.Size([1024]))
         >>> qPI = qProbabilityOfImprovement(model, best_f, sampler)
         >>> qpi = qPI(test_X)
     """
@@ -806,7 +806,7 @@ class qSimpleRegret(SampleReducingMCAcquisitionFunction):
 
     Example:
         >>> model = SingleTaskGP(train_X, train_Y)
-        >>> sampler = SobolQMCNormalSampler(1024)
+        >>> sampler = SobolQMCNormalSampler(torch.Size([1024]))
         >>> qSR = qSimpleRegret(model, sampler)
         >>> qsr = qSR(test_X)
     """
@@ -876,7 +876,7 @@ class qUpperConfidenceBound(SampleReducingMCAcquisitionFunction):
 
     Example:
         >>> model = SingleTaskGP(train_X, train_Y)
-        >>> sampler = SobolQMCNormalSampler(1024)
+        >>> sampler = SobolQMCNormalSampler(torch.Size([1024]))
         >>> qUCB = qUpperConfidenceBound(model, 0.1, sampler)
         >>> qucb = qUCB(test_X)
     """
@@ -954,7 +954,7 @@ class qPosteriorStandardDeviation(SampleReducingMCAcquisitionFunction):
 
     Example:
         >>> model = SingleTaskGP(train_X, train_Y)
-        >>> sampler = SobolQMCNormalSampler(1024)
+        >>> sampler = SobolQMCNormalSampler(torch.Size([1024]))
         >>> qPSTD = qPosteriorStandardDeviation(model, sampler)
         >>> std = qPSTD(test_X)
     """
