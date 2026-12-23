@@ -96,8 +96,9 @@ def get_acquisition_function(
 
     Example:
         >>> model = SingleTaskGP(train_X, train_Y)
-        >>> obj = LinearMCObjective(weights=torch.tensor([1.0, 2.0]))
-        >>> acqf = get_acquisition_function("qEI", model, obj, train_X)
+        >>> weights = torch.tensor([1.0, 2.0], dtype=torch.double)
+        >>> obj = LinearMCObjective(weights=weights)
+        >>> acqf = get_acquisition_function("qLogEI", model, obj, train_X)
     """
     # thompson sampling does not need a sampler, so we do this first
     if acquisition_function_name == "pTS":
