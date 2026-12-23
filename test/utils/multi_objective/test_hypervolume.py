@@ -386,6 +386,22 @@ class TestHypervolume(BotorchTestCase):
 
 
 class TestGetReferencePoint(BotorchTestCase):
+    def test_singleton_max_ref_point(self) -> None:
+        for dtype in (torch.float, torch.double):
+            tkwargs = {"device": self.device, "dtype": dtype}
+            Y = torch.tensor([[10.0, 1.0, -1.0]], **tkwargs)
+            max_ref_point = torch.tensor([2.0, 3.0, float("nan")], **tkwargs)
+            expected = torch.tensor([1.0, 0.9, -1.1], **tkwargs)
+            # Only the first objective exceeds its bound. Test with and without
+            # an additional objective that has no bound.
+            for m, scale_max_ref_point in product((2, 3), (False, True)):
+                ref_point = infer_reference_point(
+                    pareto_Y=Y[:, :m],
+                    max_ref_point=max_ref_point[:m],
+                    scale_max_ref_point=scale_max_ref_point,
+                )
+                self.assertAllClose(ref_point, expected[:m])
+
     def test_infer_reference_point(self):
         tkwargs = {"device": self.device}
         for dtype in (torch.float, torch.double):

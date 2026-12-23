@@ -144,11 +144,14 @@ def infer_reference_point(
             return max_ref_point - scale * Y_range
         return max_ref_point
     elif pareto_Y.shape[0] == 1:
-        # no points better than max_ref_point and only a single observation
-        # subtract MIN_Y_RANGE to handle the case that pareto_Y is a singleton
-        # with objective value of 0.
-        Y_range = pareto_Y.abs().clamp_min(MIN_Y_RANGE).view(-1)
-        ref_point = pareto_Y.view(-1) - scale * Y_range
+        # Use the magnitude of the observation as the range, even when the
+        # nadir is capped. Clamp the range for objectives with a value of zero.
+        nadir = pareto_Y[0]
+        Y_range = nadir.abs().clamp_min(MIN_Y_RANGE)
+        if max_ref_point is not None:
+            # fmin ignores NaNs in max_ref_point.
+            nadir = torch.fmin(nadir, max_ref_point)
+        ref_point = nadir - scale * Y_range
     else:
         # no points better than max_ref_point and multiple observations
         # make sure that each dimension of the nadir point is no greater than
