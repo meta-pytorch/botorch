@@ -43,6 +43,10 @@ class qPredictiveEntropySearch(qMultiObjectivePredictiveEntropySearch):
     ``qMultiObjectivePredictiveEntropySearch``.
 
     (ii) The estimated acquisition value could be negative.
+
+    (iii) The current test-time approximation uses only the cached factors
+    between sampled optimal inputs. With one optimal input per sample, these
+    factors are zero, so no training-time EP is needed.
     """
 
     def __init__(
