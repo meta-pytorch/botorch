@@ -580,6 +580,19 @@ class TestParameterConstraints(BotorchTestCase):
                 new_nlc[0](torch.tensor([[4.0]], device=self.device)),
             )
 
+    def test_generate_unfixed_nonlin_constraints_feature_order(self) -> None:
+        def constraint(x: torch.Tensor) -> torch.Tensor:
+            return x[..., 0].square() - x[..., 1]
+
+        x = torch.tensor([0.8, 0.01, 0.2], device=self.device)
+        for fixed_features in ({0: 0.8, 2: 0.2}, {2: 0.2, 0: 0.8}):
+            (reduced,) = _generate_unfixed_nonlin_constraints(
+                constraints=[(constraint, True)],
+                fixed_features=fixed_features,
+                dimension=3,
+            )
+            self.assertAllClose(reduced[0](x[1:2]), constraint(x))
+
     def test_generate_unfixed_lin_constraints(self):
         # Case 1: some fixed features are in the indices
         indices = [
