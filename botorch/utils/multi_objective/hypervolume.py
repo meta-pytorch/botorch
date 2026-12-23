@@ -967,12 +967,15 @@ class NoisyExpectedHypervolumeMixin(CachedCholeskyMCSamplerMixin):
             if feas is not None:
                 feas_cpu = feas.cpu()
                 obj_cpu = [obj_cpu[i][feas_cpu[i]] for i in range(obj.shape[0])]
-            partitionings = []
-            for sample in obj_cpu:
-                partitioning = self.p_class(
-                    ref_point=ref_point_cpu, Y=sample, **self.p_kwargs
+            if self.p_class is FastNondominatedPartitioning:
+                partitionings = FastNondominatedPartitioning.from_outcomes_list(
+                    ref_point=ref_point_cpu, Ys=obj_cpu
                 )
-                partitionings.append(partitioning)
+            else:
+                partitionings = [
+                    self.p_class(ref_point=ref_point_cpu, Y=sample, **self.p_kwargs)
+                    for sample in obj_cpu
+                ]
             self.partitioning = BoxDecompositionList(*partitionings)
         else:
             # use batched partitioning
