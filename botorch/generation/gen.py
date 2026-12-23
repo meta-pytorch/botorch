@@ -145,17 +145,17 @@ def gen_candidates_scipy(
         - The acquisition value for each t-batch.
 
     Example:
-        >>> qEI = qExpectedImprovement(model, best_f=0.2)
+        >>> qLogEI = qLogExpectedImprovement(model, best_f=0.2)
         >>> bounds = torch.tensor([[0., 0.], [1., 2.]])
         >>> Xinit = gen_batch_initial_conditions(
-        >>>     qEI, bounds, q=3, num_restarts=25, raw_samples=500
-        >>> )
+        ...     qLogEI, bounds, q=3, num_restarts=25, raw_samples=500
+        ... )
         >>> batch_candidates, batch_acq_values = gen_candidates_scipy(
-                initial_conditions=Xinit,
-                acquisition_function=qEI,
-                lower_bounds=bounds[0],
-                upper_bounds=bounds[1],
-            )
+        ...     initial_conditions=Xinit,
+        ...     acquisition_function=qLogEI,
+        ...     lower_bounds=bounds[0],
+        ...     upper_bounds=bounds[1],
+        ... )
     """
     if use_parallel_mode:
         if initial_conditions.ndim not in (2, 3):
@@ -724,17 +724,17 @@ def gen_candidates_torch(
         - The acquisition value for each t-batch.
 
     Example:
-        >>> qEI = qExpectedImprovement(model, best_f=0.2)
+        >>> qLogEI = qLogExpectedImprovement(model, best_f=0.2)
         >>> bounds = torch.tensor([[0., 0.], [1., 2.]])
         >>> Xinit = gen_batch_initial_conditions(
-        >>>     qEI, bounds, q=3, num_restarts=25, raw_samples=500
-        >>> )
+        ...     qLogEI, bounds, q=3, num_restarts=25, raw_samples=500
+        ... )
         >>> batch_candidates, batch_acq_values = gen_candidates_torch(
-                initial_conditions=Xinit,
-                acquisition_function=qEI,
-                lower_bounds=bounds[0],
-                upper_bounds=bounds[1],
-            )
+        ...     initial_conditions=Xinit,
+        ...     acquisition_function=qLogEI,
+        ...     lower_bounds=bounds[0],
+        ...     upper_bounds=bounds[1],
+        ... )
     """
     start_time = time.monotonic()
     options = options or {}
@@ -819,17 +819,17 @@ def get_best_candidates(batch_candidates: Tensor, batch_values: Tensor) -> Tenso
         with the highest associated value.
 
     Example:
-        >>> qEI = qExpectedImprovement(model, best_f=0.2)
+        >>> qLogEI = qLogExpectedImprovement(model, best_f=0.2)
         >>> bounds = torch.tensor([[0., 0.], [1., 2.]])
         >>> Xinit = gen_batch_initial_conditions(
-        >>>     qEI, bounds, q=3, num_restarts=25, raw_samples=500
-        >>> )
+        ...     qLogEI, bounds, q=3, num_restarts=25, raw_samples=500
+        ... )
         >>> batch_candidates, batch_acq_values = gen_candidates_scipy(
-                initial_conditions=Xinit,
-                acquisition_function=qEI,
-                lower_bounds=bounds[0],
-                upper_bounds=bounds[1],
-            )
+        ...     initial_conditions=Xinit,
+        ...     acquisition_function=qLogEI,
+        ...     lower_bounds=bounds[0],
+        ...     upper_bounds=bounds[1],
+        ... )
         >>> best_candidates = get_best_candidates(batch_candidates, batch_acq_values)
     """
     best = torch.argmax(batch_values.view(-1), dim=0)
