@@ -80,10 +80,10 @@ class ScalarizedPosteriorTransform(PosteriorTransform):
     Example:
         Example for a model with two outcomes:
 
-        >>> weights = torch.tensor([0.5, 0.25])
+        >>> weights = torch.tensor([0.5, 0.25], dtype=torch.double)
         >>> posterior_transform = ScalarizedPosteriorTransform(weights)
-        >>> EI = ExpectedImprovement(
-        ... model, best_f=0.1, posterior_transform=posterior_transform
+        >>> LogEI = LogExpectedImprovement(
+        ...     model, best_f=0.1, posterior_transform=posterior_transform
         ... )
     """
 
@@ -324,7 +324,7 @@ class LinearMCObjective(MCAcquisitionObjective):
     Example:
         Example for a model with two outcomes:
 
-        >>> weights = torch.tensor([0.75, 0.25])
+        >>> weights = torch.tensor([0.75, 0.25], dtype=torch.double)
         >>> linear_objective = LinearMCObjective(weights)
         >>> samples = sampler(posterior)
         >>> objective = linear_objective(samples)
@@ -367,8 +367,8 @@ class GenericMCObjective(MCAcquisitionObjective):
 
     Example:
         >>> generic_objective = GenericMCObjective(
-                lambda Y, X: torch.sqrt(Y).sum(dim=-1),
-            )
+        ...     lambda Y, X: torch.sqrt(Y.clamp_min(0)).sum(dim=-1),
+        ... )
         >>> samples = sampler(posterior)
         >>> objective = generic_objective(samples)
     """
@@ -415,7 +415,7 @@ class ConstrainedMCObjective(GenericMCObjective):
 
     Example:
         >>> bound = 0.0
-        >>> objective = lambda Y: Y[..., 0]
+        >>> objective = lambda Y, X=None: Y[..., 0]
         >>> # apply non-negativity constraint on f(x)[1]
         >>> constraint = lambda Y: bound - Y[..., 1]
         >>> constrained_objective = ConstrainedMCObjective(objective, [constraint])
@@ -504,7 +504,7 @@ class LearnedObjective(MCAcquisitionObjective):
     posterior mean.
 
     Example:
-        >>> train_X = torch.rand(2, 2)
+        >>> train_X = torch.rand(2, 2, dtype=torch.double)
         >>> train_comps = torch.LongTensor([[0, 1]])
         >>> pref_model = PairwiseGP(train_X, train_comps)
         >>> learned_pref_obj = LearnedObjective(pref_model)
