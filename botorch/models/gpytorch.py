@@ -630,13 +630,19 @@ class BatchedMultiOutputGPyTorchModel(GPyTorchModel):
             observations passed in via kwargs).
 
         Example:
-            >>> train_X = torch.rand(20, 2)
+            >>> import torch
+            >>> from botorch.models import SingleTaskGP
+            >>> train_X = torch.rand(20, 2, dtype=torch.double)
             >>> train_Y = torch.cat(
-            >>>     [torch.sin(train_X[:, 0]), torch.cos(train_X[:, 1])], -1
-            >>> )
-            >>> model = SingleTaskGP(train_X, train_Y)
-            >>> new_X = torch.rand(5, 2)
-            >>> new_Y = torch.cat([torch.sin(new_X[:, 0]), torch.cos(new_X[:, 1])], -1)
+            ...     [torch.sin(train_X[:, :1]), torch.cos(train_X[:, 1:])], dim=-1
+            ... )
+            >>> model = SingleTaskGP(train_X=train_X, train_Y=train_Y)
+            >>> new_X = torch.rand(5, 2, dtype=train_X.dtype)
+            >>> # Populate the prediction caches before conditioning.
+            >>> _ = model.posterior(X=new_X)
+            >>> new_Y = torch.cat(
+            ...     [torch.sin(new_X[:, :1]), torch.cos(new_X[:, 1:])], dim=-1
+            ... )
             >>> model = model.condition_on_observations(X=new_X, Y=new_Y)
         """
         noise = kwargs.get("noise")
