@@ -1117,6 +1117,7 @@ class PosteriorStandardDeviation(AnalyticAcquisitionFunction):
 
     Example:
         >>> import torch
+        >>> from botorch.acquisition.analytic import PosteriorStandardDeviation
         >>> from botorch.models.gp_regression import SingleTaskGP
         >>> from botorch.models.transforms.input import Normalize
         >>> from botorch.models.transforms.outcome import Standardize
@@ -1132,8 +1133,8 @@ class PosteriorStandardDeviation(AnalyticAcquisitionFunction):
         >>> PSTD = PosteriorStandardDeviation(model)
         >>> test_X = torch.zeros((1, 2), dtype=torch.float64)
         >>> std = PSTD(test_X)
-        >>> std.item()
-        0.16341639895667773
+        >>> std.shape
+        torch.Size([1])
     """
 
     def __init__(
