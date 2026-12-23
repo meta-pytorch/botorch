@@ -164,8 +164,8 @@ class qLogExpectedImprovement(LogImprovementMCAcquisitionFunction):
 
     Example:
         >>> model = SingleTaskGP(train_X, train_Y)
-        >>> best_f = train_Y.max()[0]
-        >>> sampler = SobolQMCNormalSampler(1024)
+        >>> best_f = train_Y.max()
+        >>> sampler = SobolQMCNormalSampler(torch.Size([1024]))
         >>> qLogEI = qLogExpectedImprovement(model, best_f, sampler)
         >>> qei = qLogEI(test_X)
     """
@@ -279,7 +279,7 @@ class qLogNoisyExpectedImprovement(
 
     Example:
         >>> model = SingleTaskGP(train_X, train_Y)
-        >>> sampler = SobolQMCNormalSampler(1024)
+        >>> sampler = SobolQMCNormalSampler(torch.Size([1024]))
         >>> qLogNEI = qLogNoisyExpectedImprovement(model, train_X, sampler)
         >>> acqval = qLogNEI(test_X)
     """
