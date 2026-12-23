@@ -38,8 +38,8 @@ class SupervisedDataset:
             outcome_names=outcome_names,
         )
         B = SupervisedDataset(
-            X=DenseContainer(X, event_shape=X.shape[-1:]),
-            Y=DenseContainer(Y, event_shape=Y.shape[-1:]),
+            X=DenseContainer(values=X, event_shape=X.shape[-1:]),
+            Y=DenseContainer(values=Y, event_shape=Y.shape[-1:]),
             feature_names=feature_names,
             outcome_names=outcome_names,
         )
@@ -238,8 +238,8 @@ class RankingDataset(SupervisedDataset):
             event_shape=torch.Size([3 * 2]),
         )
         Y = DenseContainer(
-            torch.stack([torch.randperm(3) for _ in range(8)]),
-            event_shape=torch.Size([3])
+            values=torch.stack([torch.randperm(3) for _ in range(8)]),
+            event_shape=torch.Size([3]),
         )
         feature_names = ["item_0", "item_1"]
         outcome_names = ["ranking outcome"]
