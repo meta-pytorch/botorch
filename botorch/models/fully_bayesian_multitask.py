@@ -296,16 +296,21 @@ class SaasFullyBayesianMultiTaskGP(MultiTaskGP):
     isn't compatible with ``fit_gpytorch_mll``.
 
     Example:
-        >>> X1, X2 = torch.rand(10, 2), torch.rand(20, 2)
-        >>> i1, i2 = torch.zeros(10, 1), torch.ones(20, 1)
+        >>> X1 = torch.rand(10, 2, dtype=torch.double)
+        >>> X2 = torch.rand(20, 2, dtype=torch.double)
+        >>> i1 = torch.zeros(10, 1, dtype=torch.double)
+        >>> i2 = torch.ones(20, 1, dtype=torch.double)
         >>> train_X = torch.cat([
-        >>>     torch.cat([X1, i1], -1), torch.cat([X2, i2], -1),
-        >>> ])
-        >>> train_Y = torch.cat(f1(X1), f2(X2)).unsqueeze(-1)
+        ...     torch.cat([X1, i1], -1), torch.cat([X2, i2], -1),
+        ... ])
+        >>> train_Y = torch.cat([f1(X1), f2(X2)]).unsqueeze(-1)
         >>> train_Yvar = 0.01 * torch.ones_like(train_Y)
         >>> mtsaas_gp = SaasFullyBayesianMultiTaskGP(
-        >>>     train_X, train_Y, train_Yvar, task_feature=-1,
-        >>> )
+        ...     train_X=train_X,
+        ...     train_Y=train_Y,
+        ...     train_Yvar=train_Yvar,
+        ...     task_feature=-1,
+        ... )
         >>> fit_fully_bayesian_model_nuts(mtsaas_gp)
         >>> posterior = mtsaas_gp.posterior(test_X)
     """
