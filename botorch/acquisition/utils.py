@@ -250,8 +250,8 @@ def get_infeasible_cost(
 
     Example:
         >>> model = SingleTaskGP(train_X, train_Y)
-        >>> objective = lambda Y: Y[..., -1] ** 2
-        >>> M = get_infeasible_cost(train_X, model, obj)
+        >>> objective = lambda Y, X=None: Y[..., -1] ** 2
+        >>> M = get_infeasible_cost(train_X, model, objective)
     """
     if objective is None:
 

@@ -54,11 +54,11 @@ class FixedFeatureAcquisitionFunction(AcquisitionFunction):
 
     Example:
         >>> model = SingleTaskGP(train_X, train_Y)  # d = 5
-        >>> qEI = qExpectedImprovement(model, best_f=0.0)
+        >>> qLogEI = qLogExpectedImprovement(model, best_f=0.0)
         >>> columns = [2, 4]
         >>> values = X[..., columns]
-        >>> qEI_FF = FixedFeatureAcquisitionFunction(qEI, 5, columns, values)
-        >>> qei = qEI_FF(test_X)  # d' = 3
+        >>> qLogEI_FF = FixedFeatureAcquisitionFunction(qLogEI, 5, columns, values)
+        >>> qei = qLogEI_FF(test_X)  # d' = 3
     """
 
     def __init__(
