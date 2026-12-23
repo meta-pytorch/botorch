@@ -435,22 +435,24 @@ def _generate_unfixed_nonlin_constraints(
         return constraints
 
     selector = []
-    idx_X, idx_f = 0, dimension - len(fixed_features)
+    fixed_values = []
+    num_free = dimension - len(fixed_features)
+    free_idx = 0
     for i in range(dimension):
-        if i in fixed_features.keys():
-            selector.append(idx_f)
-            idx_f += 1
+        if i in fixed_features:
+            selector.append(num_free + len(fixed_values))
+            fixed_values.append(fixed_features[i])
         else:
-            selector.append(idx_X)
-            idx_X += 1
+            selector.append(free_idx)
+            free_idx += 1
 
-    values = torch.tensor(list(fixed_features.values()), dtype=torch.double)
+    values = torch.tensor(fixed_values, dtype=torch.double)
 
     def _wrap_nonlin_constraint(
         constraint: Callable[[Tensor], Tensor],
     ) -> Callable[[Tensor], Tensor]:
         def new_nonlin_constraint(X: Tensor) -> Tensor:
-            ivalues = values.to(X).expand(*X.shape[:-1], len(fixed_features))
+            ivalues = values.to(X).expand(*X.shape[:-1], -1)
             X_perm = torch.cat([X, ivalues], dim=-1)
             return constraint(X_perm[..., selector])
 
