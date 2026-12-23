@@ -273,18 +273,28 @@ class FantasizeMixin(ABC):
     Mixin to add a ``fantasize`` method to a ``Model``.
 
     Example:
+
+    .. code-block:: python
+
         class BaseModel:
-            def __init__(self, ...):
-            def condition_on_observations(self, ...):
-            def posterior(self, ...):
-            def transform_inputs(self, ...):
+            def __init__(self, *args, **kwargs):
+                ...
+
+            def condition_on_observations(self, X, Y, **kwargs):
+                ...
+
+            def posterior(self, X, *args, observation_noise=False):
+                ...
+
+            def transform_inputs(self, X, input_transform=None):
+                ...
 
         class ModelThatCanFantasize(BaseModel, FantasizeMixin):
-            def __init__(self, args):
-                super().__init__(args)
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
 
         model = ModelThatCanFantasize(...)
-        model.fantasize(X)
+        model.fantasize(X, sampler=sampler)
     """
 
     @abstractmethod
@@ -415,9 +425,9 @@ class ModelList(Model):
 
         Example:
             >>> m_1 = SingleTaskGP(train_X, train_Y)
-            >>> m_2 = GenericDeterministicModel(lambda x: x.sum(dim=-1))
+            >>> m_2 = GenericDeterministicModel(lambda x: x.sum(dim=-1, keepdim=True))
             >>> m_12 = ModelList(m_1, m_2)
-            >>> m_12.posterior(test_X)
+            >>> posterior = m_12.posterior(test_X)
         """
         super().__init__()
         self.models = ModuleList(models)
