@@ -159,18 +159,18 @@ def make_scipy_linear_constraints(
         in both elements of the q-batch, and each of the 3 t-batches:
 
         >>> lcs = make_scipy_linear_constraints(
-        >>>     torch.Size([3, 2, 4]),
-        >>>     [(torch.tensor([1, 3]), torch.tensor([1.0, 0.5]), -0.1)],
-        >>> )
+        ...     torch.Size([3, 2, 4]),
+        ...     [(torch.tensor([1, 3]), torch.tensor([1.0, 0.5]), -0.1)],
+        ... )
 
         The following enforces ``x[0, 1] + 0.5 x[1, 3] >= -0.1`` where
         x[0, :] is the first element of the q-batch and x[1, :] is the second
         element of the q-batch, for each of the 3 t-batches:
 
         >>> lcs = make_scipy_linear_constraints(
-        >>>     torch.Size([3, 2, 4]),
-        >>>     [(torch.tensor([[0, 1], [1, 3]]), torch.tensor([1.0, 0.5]), -0.1)],
-        >>> )
+        ...     torch.Size([3, 2, 4]),
+        ...     [(torch.tensor([[0, 1], [1, 3]]), torch.tensor([1.0, 0.5]), -0.1)],
+        ... )
     """
     ineq_blocks: list[_LinearConstraintBlock] = []
     eq_blocks: list[_LinearConstraintBlock] = []
