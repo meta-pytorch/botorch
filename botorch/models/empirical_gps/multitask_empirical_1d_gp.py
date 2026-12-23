@@ -423,7 +423,7 @@ class MultiTaskEmpiricalOneDimensionalGP(ExactGP, MultiTaskGPyTorchModel):
         >>> # Training data in long format: 20 observations with task indices
         >>> train_X = torch.cat([
         ...     torch.cat([torch.rand(10, 1), torch.zeros(10, 1)], dim=-1),
-        ...     torch.cat([torch.rand(10, 1), torch.ones(10, 1)], dim=-1),
+        ...     torch.cat([0.2 + 0.6 * torch.rand(10, 1), torch.ones(10, 1)], dim=-1),
         ... ], dim=0)  # (20, 2)
         >>> train_Y = torch.randn(20, 1)
         >>>
