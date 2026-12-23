@@ -59,7 +59,7 @@ def manual_seed(seed: int | None = None) -> Generator[None, None, None]:
 
     Example:
         >>> with manual_seed(1234):
-        >>>     X = torch.rand(3)
+        ...     X = torch.rand(3)
     """
     old_state = torch.random.get_rng_state()
     try:
@@ -165,7 +165,7 @@ def sample_hypersphere(
         An  ``n x d`` tensor of uniform samples from from the d-hypersphere.
 
     Example:
-        >>> sample_hypersphere(d=5, n=10)
+        >>> samples = sample_hypersphere(d=5, n=10)
     """
     if d == 1:
         with manual_seed(seed=seed):
@@ -202,7 +202,7 @@ def sample_simplex(
         An ``n x d`` tensor of uniform samples from from the d-simplex.
 
     Example:
-        >>> sample_simplex(d=3, n=10)
+        >>> samples = sample_simplex(d=3, n=10)
     """
     if d == 1:
         return torch.ones(n, 1, device=device, dtype=dtype)
