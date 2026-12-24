@@ -79,19 +79,21 @@ class IntegratedWhiteNoiseKernel(Kernel):
         :class:`gpytorch.kernels.ScaleKernel`.
 
     Example:
+        >>> import gpytorch
         >>> x = torch.rand(10, 1)  # 10 time points in [0, 1]
         >>> # Non-batch: Simple option
         >>> covar_module = gpytorch.kernels.ScaleKernel(
         ...     IntegratedWhiteNoiseKernel(order=2)
         ... )
-        >>> covar = covar_module(x)  # Output: LazyTensor of size (10 x 10)
+        >>> covar = covar_module(x)  # Output: LinearOperator of size (10 x 10)
         >>>
         >>> batch_x = torch.rand(2, 10, 1)  # Batch of time points
         >>> # Batch: Simple option
         >>> covar_module = gpytorch.kernels.ScaleKernel(
         ...     IntegratedWhiteNoiseKernel(order=2)
         ... )
-        >>> covar = covar_module(batch_x)  # Output: LazyTensor of size (2 x 10 x 10)
+        >>> # Output: LinearOperator of size (2 x 10 x 10)
+        >>> covar = covar_module(batch_x)
     """
 
     is_stationary = False

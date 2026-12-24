@@ -56,7 +56,7 @@ Optimization simply use Ax.
 - Python >= 3.11
 - PyTorch >= 2.0.1
 - gpytorch >= 1.14
-- linear_operator >= 0.6
+- linear_operator >= 0.6.2
 - pyro-ppl >= 1.8.4
 - scipy
 - multiple-dispatch
@@ -121,6 +121,14 @@ pip install -e ".[dev, tutorials]"
   (testing, linting, docs building; see [Contributing](#contributing) below).
 * `tutorials`: Also installs all packages necessary for running the tutorial notebooks.
 * You can also install either the dev or tutorials dependencies without installing both, e.g. by changing the last command to `pip install -e ".[dev]"`.
+
+### Optional: PFN training checkpoints
+
+Install `botorch[pfns]` to load checkpoints created by the `pfns` training code
+with `PFNModel(..., load_training_checkpoint=True)`. Passing a preloaded
+PyTorch module to `PFNModel(..., model=...)` does not require `pfns`. The legacy
+pretrained downloads are separate: they require `requests` to fetch the file and
+`pfns4bo` to load those models. Only load checkpoints from trusted sources.
 
 ## Getting Started
 

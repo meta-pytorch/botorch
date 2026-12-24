@@ -173,7 +173,7 @@ class HigherOrderGP(BatchedMultiOutputGPyTorchModel, ExactGP, FantasizeMixin):
         >>> model = HigherOrderGP(train_X, train_Y)
         >>> mll = ExactMarginalLogLikelihood(model.likelihood, model)
         >>> with _fast_solves(True):
-        >>>     fit_gpytorch_mll_torch(mll)
+        ...     _ = fit_gpytorch_mll_torch(mll)
         >>> samples = model.posterior(test_X).rsample()
     """
 

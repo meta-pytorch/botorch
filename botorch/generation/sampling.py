@@ -231,9 +231,9 @@ class ConstrainedMaxPosteriorSampling(MaxPosteriorSampling):
 
     Example:
         >>> CMPS = ConstrainedMaxPosteriorSampling(
-                model,
-                constraint_model=ModelListGP(cmodel1, cmodel2),
-            )
+        ...     model,
+        ...     constraint_model=ModelListGP(cmodel1, cmodel2),
+        ... )
         >>> X = torch.rand(2, 100, 3)
         >>> sampled_X = CMPS(X, num_samples=5)
     """

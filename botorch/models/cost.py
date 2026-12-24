@@ -36,8 +36,8 @@ class AffineFidelityCostModel(DeterministicModel):
         >>> from botorch.models import AffineFidelityCostModel
         >>> from botorch.acquisition.cost_aware import InverseCostWeightedUtility
         >>> cost_model = AffineFidelityCostModel(
-        >>>    fidelity_weights={6: 1.0}, fixed_cost=5.0
-        >>> )
+        ...     fidelity_weights={6: 1.0}, fixed_cost=5.0
+        ... )
         >>> cost_aware_utility = InverseCostWeightedUtility(cost_model=cost_model)
     """
 

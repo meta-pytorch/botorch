@@ -312,11 +312,11 @@ def gen_batch_initial_conditions(
         A ``num_restarts x q x d`` tensor of initial conditions.
 
     Example:
-        >>> qEI = qExpectedImprovement(model, best_f=0.2)
+        >>> qLogEI = qLogExpectedImprovement(model, best_f=0.2)
         >>> bounds = torch.tensor([[0.], [1.]])
         >>> Xinit = gen_batch_initial_conditions(
-        >>>     qEI, bounds, q=3, num_restarts=25, raw_samples=500
-        >>> )
+        ...     qLogEI, bounds, q=3, num_restarts=25, raw_samples=500
+        ... )
     """
     if bounds.isinf().any():
         raise NotImplementedError(
@@ -541,12 +541,12 @@ def gen_one_shot_kg_initial_conditions(
         of points (candidate points plus fantasy points).
 
     Example:
-        >>> qHVKG = qHypervolumeKnowledgeGradient(model, ref_point=num_fantasies=64)
-        >>> bounds = torch.tensor([[0., 0.], [1., 1.]])
-        >>> Xinit = gen_one_shot_hvkg_initial_conditions(
-        >>>     qHVKG, bounds, q=3, num_restarts=10, raw_samples=512,
-        >>>     options={"frac_random": 0.25},
-        >>> )
+        >>> qKG = qKnowledgeGradient(model, num_fantasies=64)
+        >>> bounds = torch.tensor([[0., 0.], [1., 1.]], dtype=torch.double)
+        >>> Xinit = gen_one_shot_kg_initial_conditions(
+        ...     qKG, bounds, q=3, num_restarts=10, raw_samples=512,
+        ...     options={"frac_random": 0.25},
+        ... )
     """
     options = options or {}
     frac_random: float = options.get("frac_random", 0.1)
@@ -685,12 +685,13 @@ def gen_one_shot_hvkg_initial_conditions(
         of points (candidate points plus fantasy points).
 
     Example:
+        >>> # model must be a ModelList
         >>> qHVKG = qHypervolumeKnowledgeGradient(model, ref_point)
         >>> bounds = torch.tensor([[0., 0.], [1., 1.]])
         >>> Xinit = gen_one_shot_hvkg_initial_conditions(
-        >>>     qHVKG, bounds, q=3, num_restarts=10, raw_samples=512,
-        >>>     options={"frac_random": 0.25},
-        >>> )
+        ...     qHVKG, bounds, q=3, num_restarts=10, raw_samples=512,
+        ...     options={"frac_random": 0.25},
+        ... )
     """
     from botorch.optim.optimize import optimize_acqf
 
@@ -876,14 +877,15 @@ def gen_value_function_initial_conditions(
         of value function model.
 
     Example:
-        >>> fant_X = torch.rand(5, 1, 2)
-        >>> fantasy_model = model.fantasize(fant_X, SobolQMCNormalSampler(16))
+        >>> fant_X = torch.rand(5, 1, 2, dtype=torch.double)
+        >>> sampler = SobolQMCNormalSampler(sample_shape=torch.Size([16]))
+        >>> fantasy_model = model.fantasize(fant_X, sampler)
         >>> value_function = PosteriorMean(fantasy_model)
-        >>> bounds = torch.tensor([[0., 0.], [1., 1.]])
+        >>> bounds = torch.tensor([[0., 0.], [1., 1.]], dtype=torch.double)
         >>> Xinit = gen_value_function_initial_conditions(
-        >>>     value_function, bounds, num_restarts=10, raw_samples=512,
-        >>>     options={"frac_random": 0.25},
-        >>> )
+        ...     value_function, bounds, num_restarts=10, raw_samples=512,
+        ...     current_model=model, options={"frac_random": 0.25},
+        ... )
     """
     options = options or {}
     seed: int | None = options.get("seed")

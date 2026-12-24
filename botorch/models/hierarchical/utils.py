@@ -22,8 +22,8 @@ use a running example to illustrate the functionality of each helper function::
 
 Let's say the input X is a vector of the form ``(C0, C1, P2, C3, P4, C5, C6)``. The
 features do not necessarily need to follow this particular order, but we will stick to
-this order as an example. Then, the hierarchical tree is represented by a list of
-dictionaries as follows::
+this order as an example. Then, the hierarchical tree is represented by a nested
+dictionary as follows::
 
     hierarchical_dependencies = {
         2: {0: [3], 1: [4]},  # P2 == 0 --> C3 is activated; P2 == 1 -> P4 is activated.
