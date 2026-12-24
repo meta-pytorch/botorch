@@ -11,6 +11,7 @@ from __future__ import annotations
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from numbers import Integral
 from typing import TYPE_CHECKING
 
 import torch
@@ -161,7 +162,7 @@ class ExpectationPosteriorTransform(PosteriorTransform):
                 compute a weighted expectation. Weights are normalized before use.
         """
         super().__init__()
-        if not isinstance(n_w, int) or n_w <= 0:
+        if not isinstance(n_w, Integral) or n_w <= 0:
             raise ValueError("`n_w` must be a positive integer.")
         if weights is not None:
             if weights.dim() != 2 or weights.shape[0] != n_w:

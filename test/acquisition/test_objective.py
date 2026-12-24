@@ -7,6 +7,7 @@
 import itertools
 import warnings
 
+import numpy as np
 import torch
 from botorch.acquisition import LearnedObjective
 from botorch.acquisition.objective import (
@@ -159,6 +160,9 @@ class TestScalarizedPosteriorTransform(BotorchTestCase):
 
 
 class TestExpectationPosteriorTransform(BotorchTestCase):
+    def test_numpy_integer_n_w(self) -> None:
+        self.assertEqual(ExpectationPosteriorTransform(n_w=np.int64(3)).n_w, 3)
+
     def test_invalid_weights(self) -> None:
         for n_w in (0, -1, 1.5):
             with (
