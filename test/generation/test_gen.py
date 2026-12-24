@@ -74,6 +74,22 @@ class TestBaseCandidateGeneration(BotorchTestCase):
 
 
 class TestGenCandidates(TestBaseCandidateGeneration):
+    def test_gen_candidates_torch_broadcasted_bounds(self) -> None:
+        ics = torch.rand(2, 1, 3, device=self.device)
+        for lower in (0.0, torch.tensor(0.0), torch.zeros(1), torch.zeros(3)):
+            if isinstance(lower, torch.Tensor):
+                lower = lower.to(self.device)
+            candidates, _ = gen_candidates_torch(
+                initial_conditions=ics,
+                acquisition_function=lambda X: -(X - 0.3).square().sum(dim=(-1, -2)),
+                lower_bounds=lower,
+                upper_bounds=1.0,
+                fixed_features={0: 0.5},
+                options={"maxiter": 2},
+            )
+            self.assertEqual(candidates.shape, ics.shape)
+            self.assertTrue((candidates[..., 0] == 0.5).all())
+
     def test_gen_candidates(
         self,
         gen_candidates=gen_candidates_scipy,

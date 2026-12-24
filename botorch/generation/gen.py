@@ -640,9 +640,14 @@ def gen_candidates_torch(
         ]
         clamped_candidates = clamped_candidates[..., unfixed_indices]
         if isinstance(lower_bounds, Tensor):
-            lower_bounds = lower_bounds[..., unfixed_indices]
+            # Scalar and singleton bounds apply to all features.
+            lower_bounds = lower_bounds.expand(
+                *lower_bounds.shape[:-1], initial_conditions.shape[-1]
+            )[..., unfixed_indices]
         if isinstance(upper_bounds, Tensor):
-            upper_bounds = upper_bounds[..., unfixed_indices]
+            upper_bounds = upper_bounds.expand(
+                *upper_bounds.shape[:-1], initial_conditions.shape[-1]
+            )[..., unfixed_indices]
     _clamp = partial(columnwise_clamp, lower=lower_bounds, upper=upper_bounds)
     clamped_candidates = clamped_candidates.requires_grad_(True)
 
