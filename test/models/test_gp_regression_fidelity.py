@@ -9,7 +9,7 @@ import warnings
 
 import torch
 from botorch.exceptions.errors import UnsupportedError
-from botorch.exceptions.warnings import OptimizationWarning
+from botorch.exceptions.warnings import InputDataWarning, OptimizationWarning
 from botorch.fit import fit_gpytorch_mll
 from botorch.models.gp_regression_fidelity import SingleTaskMultiFidelityGP
 from botorch.models.transforms import Normalize, Standardize
@@ -102,6 +102,48 @@ class TestSingleTaskMultiFidelityGP(BotorchTestCase):
                 SingleTaskMultiFidelityGP(
                     train_X, train_Y, linear_truncated=lin_truncated, data_fidelities=[]
                 )
+
+    def test_fidelity_range_warning(self) -> None:
+        # https://github.com/meta-pytorch/botorch/issues/2402
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        fidelity = torch.arange(4, **tkwargs).unsqueeze(-1)
+        train_X = torch.cat([torch.rand(4, 1, **tkwargs), fidelity], dim=-1)
+        train_Y = torch.rand(4, 1, **tkwargs)
+        scaled_X = train_X / torch.tensor([1.0, 3.0], **tkwargs)
+        normalize = Normalize(d=2, indices=[1])
+        for X, fidelity_kwargs, linear_truncated, input_transform, should_warn in (
+            (train_X, {"data_fidelities": [1]}, True, None, True),
+            (train_X, {"data_fidelities": [-1]}, False, None, True),
+            (train_X, {"iteration_fidelity": 1}, True, None, True),
+            (-scaled_X, {"data_fidelities": [1]}, True, None, True),
+            # The exponential decay kernel is defined for all nonnegative values.
+            (train_X, {"iteration_fidelity": 1}, False, None, False),
+            (scaled_X, {"data_fidelities": [1]}, True, None, False),
+            (train_X, {"data_fidelities": [1]}, True, normalize, False),
+        ):
+            with (
+                self.subTest(
+                    fidelity_kwargs=fidelity_kwargs,
+                    linear_truncated=linear_truncated,
+                    should_warn=should_warn,
+                ),
+                warnings.catch_warnings(record=True) as ws,
+            ):
+                warnings.simplefilter("always")
+                SingleTaskMultiFidelityGP(
+                    X,
+                    train_Y,
+                    linear_truncated=linear_truncated,
+                    input_transform=input_transform,
+                    **fidelity_kwargs,
+                )
+                messages = [
+                    str(w.message)
+                    for w in ws
+                    if issubclass(w.category, InputDataWarning)
+                    and "fidelity parameters" in str(w.message)
+                ]
+                self.assertEqual(len(messages), int(should_warn))
 
     def test_gp(self) -> None:
         for iteration_fidelity, data_fidelities in self.FIDELITY_TEST_PAIRS:
