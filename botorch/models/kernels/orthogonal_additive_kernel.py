@@ -166,6 +166,7 @@ class OrthogonalAdditiveKernel(Kernel):
             self.register_buffer(
                 "_rev_triu_indices",
                 torch.tensor(_reverse_triu_indices(dim), device=device, dtype=int),
+                persistent=False,
             )
             # zero tensor for construction of upper-triangular coefficient matrix
             self.register_buffer(
@@ -173,6 +174,7 @@ class OrthogonalAdditiveKernel(Kernel):
                 torch.zeros(
                     tuple(1 for _ in range(len(self.batch_shape) + 1)), **tkwargs
                 ).expand(*self.batch_shape, 1),
+                persistent=False,
             )
         self.coeff_constraint = coeff_constraint
         self.dim = dim

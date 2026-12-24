@@ -26,6 +26,12 @@ from torch import nn, Tensor
 
 
 class TestOrthogonalAdditiveKernel(BotorchTestCase):
+    def test_state_dict_excludes_precomputed_tensors(self) -> None:
+        kernel = OrthogonalAdditiveKernel(dim=3, second_order=True, device=self.device)
+        names = {"z", "w", "_rev_triu_indices", "_quad_zero"}
+        self.assertTrue(names <= {name for name, _ in kernel.named_buffers()})
+        self.assertTrue(names.isdisjoint(kernel.state_dict()))
+
     def test_module_device_and_dtype_migration(self):
         devices = [torch.device("cpu")]
         if torch.cuda.is_available():
