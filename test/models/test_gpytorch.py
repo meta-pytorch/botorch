@@ -25,6 +25,7 @@ from botorch.models.gpytorch import (
 )
 from botorch.models.map_saas import AdditiveMapSaasSingleTaskGP
 from botorch.models.model import FantasizeMixin
+from botorch.models.model_list_gp_regression import ModelListGP
 from botorch.models.multitask import MultiTaskGP
 from botorch.models.transforms import Standardize
 from botorch.models.transforms.input import (
@@ -32,6 +33,7 @@ from botorch.models.transforms.input import (
     InputTransform,
     Normalize,
     NumericToCategoricalEncoding,
+    Warp,
 )
 from botorch.models.utils import fantasize
 from botorch.posteriors.gpytorch import GPyTorchPosterior
@@ -1158,9 +1160,55 @@ class TestLoadStateDict(BotorchTestCase):
         ):
             model.load_state_dict(state_dict, keep_transforms=True)
 
-    def test_load_state_dict_model_list(self):
-        from botorch.models.model_list_gp_regression import ModelListGP
+    def test_load_state_dict_refreshes_transformed_inputs(self) -> None:
+        # https://github.com/meta-pytorch/botorch/issues/1471
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        train_X = torch.rand(5, 2, **tkwargs)
+        train_Y = train_X.sin().sum(dim=-1, keepdim=True)
+        test_X = torch.rand(3, 2, **tkwargs)
 
+        def get_model(concentration: float) -> SingleTaskGP:
+            input_transform = Warp(d=2, indices=[0, 1])
+            with torch.no_grad():
+                input_transform.concentration0.fill_(concentration)
+            return SingleTaskGP(train_X, train_Y, input_transform=input_transform)
+
+        source = get_model(concentration=1.0).eval()
+        expected = source.posterior(test_X).mean
+        for keep_transforms, assign in itertools.product((True, False), (True, False)):
+            with self.subTest(keep_transforms=keep_transforms, assign=assign):
+                model = get_model(concentration=3.0).eval()
+                self.assertFalse(
+                    torch.allclose(model.train_inputs[0], source.train_inputs[0])
+                )
+                model.load_state_dict(
+                    source.state_dict(),
+                    keep_transforms=keep_transforms,
+                    assign=assign,
+                )
+                self.assertFalse(model.training)
+                self.assertAllClose(model.train_inputs[0], source.train_inputs[0])
+                self.assertAllClose(model.posterior(test_X).mean, expected)
+                self.assertAllClose(model.train().train_inputs[0], train_X)
+
+        with self.subTest("model list"):
+            model = get_model(concentration=3.0)
+            ModelListGP(model).eval().load_state_dict(ModelListGP(source).state_dict())
+            self.assertAllClose(model.posterior(test_X).mean, expected)
+
+        with self.subTest("assign changes the dtype"):
+            model = get_model(concentration=3.0).float().eval()
+            model.load_state_dict(source.state_dict(), assign=True)
+            self.assertEqual(model.train_inputs[0].dtype, torch.double)
+            self.assertEqual(model._original_train_inputs.dtype, torch.double)
+
+        with self.subTest("train mode"):
+            model = get_model(concentration=3.0)
+            model.load_state_dict(source.state_dict())
+            self.assertFalse(model._has_transformed_inputs)
+            self.assertAllClose(model.train_inputs[0], train_X)
+
+    def test_load_state_dict_model_list(self):
         tkwargs = {"device": self.device, "dtype": torch.double}
         train_X = torch.rand(5, 2, **tkwargs)
         train_Y = torch.rand(5, 1, **tkwargs)

@@ -225,6 +225,9 @@ class VariationalTopChoiceGP(GPyTorchModel, ApproximateGP):
         r"""The untransformed counterpart of ``train_inputs``."""
         return self.datapoints[self.comparisons].flatten(0, 1)
 
+    def _refresh_transformed_inputs(self) -> None:
+        r"""Do nothing, since ``train_inputs`` is computed on every access."""
+
     @property
     def train_targets(self) -> Tensor:
         r"""The positions of the chosen datapoints in the ``m`` comparisons (zeros)."""
