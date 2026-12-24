@@ -49,6 +49,7 @@ from botorch.acquisition.logei import (
     TAU_RELU,
 )
 from botorch.acquisition.max_value_entropy_search import (
+    qLowerBoundMaxValueEntropy,
     qMaxValueEntropy,
     qMultiFidelityMaxValueEntropy,
 )
@@ -71,13 +72,29 @@ from botorch.acquisition.multi_objective.hypervolume_knowledge_gradient import (
     qHypervolumeKnowledgeGradient,
     qMultiFidelityHypervolumeKnowledgeGradient,
 )
+from botorch.acquisition.multi_objective.joint_entropy_search import (
+    qLowerBoundMultiObjectiveJointEntropySearch,
+)
 from botorch.acquisition.multi_objective.logei import (
     qLogExpectedHypervolumeImprovement,
     qLogNoisyExpectedHypervolumeImprovement,
 )
-from botorch.acquisition.multi_objective.objective import IdentityMCMultiOutputObjective
+from botorch.acquisition.multi_objective.max_value_entropy_search import (
+    qLowerBoundMultiObjectiveMaxValueEntropySearch,
+)
+from botorch.acquisition.multi_objective.objective import (
+    IdentityMCMultiOutputObjective,
+    WeightedMCMultiOutputObjective,
+)
 from botorch.acquisition.multi_objective.parego import qLogNParEGO
-from botorch.acquisition.multi_objective.utils import get_default_partitioning_alpha
+from botorch.acquisition.multi_objective.predictive_entropy_search import (
+    qMultiObjectivePredictiveEntropySearch,
+)
+from botorch.acquisition.multi_objective.utils import (
+    compute_sample_box_decomposition,
+    get_default_partitioning_alpha,
+    sample_optimal_points,
+)
 from botorch.acquisition.objective import (
     ConstrainedMCObjective,
     IdentityMCObjective,
@@ -86,6 +103,7 @@ from botorch.acquisition.objective import (
     PosteriorTransform,
     ScalarizedPosteriorTransform,
 )
+from botorch.acquisition.predictive_entropy_search import qPredictiveEntropySearch
 from botorch.acquisition.preference import (
     AnalyticExpectedUtilityOfBestOption,
     qExpectedUtilityOfBestOption,
@@ -1391,7 +1409,7 @@ def construct_inputs_qLogNParEGO(
     }
 
 
-@acqf_input_constructor(qMaxValueEntropy)
+@acqf_input_constructor(qMaxValueEntropy, qLowerBoundMaxValueEntropy)
 def construct_inputs_qMES(
     model: Model,
     training_data: MaybeDict[SupervisedDataset],
@@ -1401,7 +1419,7 @@ def construct_inputs_qMES(
     maximize: bool = True,
     # TODO: qMES also supports other inputs, such as num_fantasies
 ) -> dict[str, Any]:
-    r"""Construct kwargs for ``qMaxValueEntropy`` constructor."""
+    r"""Construct kwargs for ``qMaxValueEntropy`` and ``qLowerBoundMaxValueEntropy``."""
 
     X = _get_dataset_field(training_data, "X", first_only=True)
     _kw = {"device": X.device, "dtype": X.dtype}
@@ -2037,10 +2055,9 @@ def construct_inputs_qJES(
     estimation_type: str = "LB",
     num_samples: int = 64,
 ):
-    dtype = model.train_targets.dtype
     optimal_inputs, optimal_outputs = get_optimal_samples(
         model=model,
-        bounds=torch.as_tensor(bounds, dtype=dtype).T,
+        bounds=torch.as_tensor(bounds).to(model.train_targets).T,
         num_optima=num_optima,
         posterior_transform=posterior_transform,
         return_transformed=True,
@@ -2057,6 +2074,270 @@ def construct_inputs_qJES(
         "num_samples": num_samples,
     }
     return inputs
+
+
+def _raise_if_constrained(
+    constraints_tuple: tuple[Tensor, Tensor] | None,
+    constraints: list[Callable[[Tensor], Tensor]] | None,
+) -> None:
+    r"""Raise an error if there are outcome constraints, rather than ignore them."""
+    if constraints_tuple is not None or constraints is not None:
+        raise UnsupportedError(
+            "Outcome constraints are not supported by this input constructor."
+        )
+
+
+@acqf_input_constructor(qPredictiveEntropySearch)
+def construct_inputs_qPES(
+    model: Model,
+    bounds: list[tuple[float, float]],
+    num_optima: int = 16,
+    posterior_transform: ScalarizedPosteriorTransform | None = None,
+    constraints_tuple: tuple[Tensor, Tensor] | None = None,
+    constraints: list[Callable[[Tensor], Tensor]] | None = None,
+    X_pending: Tensor | None = None,
+) -> dict[str, Any]:
+    r"""Construct kwargs for the ``qPredictiveEntropySearch`` constructor.
+
+    Args:
+        model: A fitted single-outcome model.
+        bounds: A list of tuples with the lower and upper bound of each parameter.
+        num_optima: The number of optimal inputs to sample from the model.
+        posterior_transform: A ``ScalarizedPosteriorTransform`` with a single, nonzero
+            weight. The outcome is minimized if the weight is negative. The magnitude
+            of the weight does not change the information gain, so it is not used.
+        constraints_tuple: Not supported. Must be None.
+        constraints: Not supported. Must be None.
+        X_pending: A ``m x d``-dim Tensor of pending points.
+
+    Returns:
+        A dict mapping kwarg names of the constructor to values.
+    """
+    _raise_if_constrained(constraints_tuple, constraints)
+    maximize = True
+    if posterior_transform is not None:
+        if (
+            not isinstance(posterior_transform, ScalarizedPosteriorTransform)
+            or posterior_transform.weights.numel() != 1
+            or posterior_transform.weights.item() == 0
+        ):
+            raise UnsupportedError(
+                "qPredictiveEntropySearch only supports a ScalarizedPosteriorTransform "
+                "with a single, nonzero weight."
+            )
+        maximize = posterior_transform.weights.item() > 0
+    optimal_inputs, _ = get_optimal_samples(
+        model=model,
+        bounds=torch.as_tensor(bounds).to(model.train_targets).T,
+        num_optima=num_optima,
+        posterior_transform=posterior_transform,
+    )
+    return {
+        "model": model,
+        "optimal_inputs": optimal_inputs,
+        "maximize": maximize,
+        "X_pending": X_pending,
+    }
+
+
+def _sample_pareto_optimal_points(
+    training_data: MaybeDict[SupervisedDataset],
+    model: Model,
+    bounds: list[tuple[float, float]],
+    objective: MCMultiOutputObjective | None,
+    num_pareto_samples: int,
+    num_pareto_points: int,
+    optimizer_kwargs: dict[str, Any] | None,
+) -> tuple[Tensor, Tensor, bool]:
+    r"""Sample Pareto sets and fronts for multi-objective entropy search.
+
+    The acquisition functions do not support objectives. However, the information gain
+    does not change if the outcomes are rescaled. Therefore, objectives that only
+    weight all outcomes are supported if all weights have the same sign.
+
+    Returns:
+        A three-tuple with the ``num_pareto_samples x num_pareto_points x d``-dim Pareto
+        sets, the ``num_pareto_samples x num_pareto_points x M``-dim Pareto fronts, and
+        whether the outcomes are maximized.
+    """
+    maximize = True
+    # Do not accept subclasses, since they may transform the outcomes.
+    supported = objective is None or (
+        type(objective)
+        in (IdentityMCMultiOutputObjective, WeightedMCMultiOutputObjective)
+        and getattr(objective, "outcomes", None) is None
+    )
+    if supported and isinstance(objective, WeightedMCMultiOutputObjective):
+        maximize = bool((objective.weights > 0).all())
+        supported = maximize or bool((objective.weights < 0).all())
+    if not supported:
+        raise UnsupportedError(
+            "Multi-objective entropy search only supports objectives that are the "
+            "identity or that weight all outcomes with weights of the same sign. Got "
+            f"{objective}."
+        )
+    X = _get_dataset_field(training_data, "X", first_only=True)
+    pareto_sets, pareto_fronts = sample_optimal_points(
+        model=model,
+        bounds=torch.as_tensor(bounds, dtype=X.dtype, device=X.device).T,
+        num_samples=num_pareto_samples,
+        num_points=num_pareto_points,
+        maximize=maximize,
+        optimizer_kwargs=optimizer_kwargs,
+    )
+    return pareto_sets, pareto_fronts, maximize
+
+
+@acqf_input_constructor(qMultiObjectivePredictiveEntropySearch)
+def construct_inputs_qMOPES(
+    model: Model,
+    training_data: MaybeDict[SupervisedDataset],
+    bounds: list[tuple[float, float]],
+    objective: MCMultiOutputObjective | None = None,
+    constraints_tuple: tuple[Tensor, Tensor] | None = None,
+    constraints: list[Callable[[Tensor], Tensor]] | None = None,
+    num_pareto_samples: int = 10,
+    num_pareto_points: int = 10,
+    optimizer_kwargs: dict[str, Any] | None = None,
+    X_pending: Tensor | None = None,
+) -> dict[str, Any]:
+    r"""Construct kwargs for ``qMultiObjectivePredictiveEntropySearch``.
+
+    Args:
+        model: A fitted model with ``M`` outputs.
+        training_data: Dataset(s) used to train the model.
+        bounds: A list of tuples with the lower and upper bound of each parameter.
+        objective: None, or an objective that is the identity or that weights all
+            outcomes with weights of the same sign. The outcomes are minimized if the
+            weights are negative.
+        constraints_tuple: Not supported. Must be None.
+        constraints: Not supported. Must be None.
+        num_pareto_samples: The number of Pareto sets to sample from the model.
+        num_pareto_points: The number of points in each Pareto set.
+        optimizer_kwargs: Keyword arguments for ``random_search_optimizer``, which
+            computes the Pareto sets.
+        X_pending: A ``m x d``-dim Tensor of pending points.
+
+    Returns:
+        A dict mapping kwarg names of the constructor to values.
+    """
+    _raise_if_constrained(constraints_tuple, constraints)
+    pareto_sets, _, maximize = _sample_pareto_optimal_points(
+        training_data=training_data,
+        model=model,
+        bounds=bounds,
+        objective=objective,
+        num_pareto_samples=num_pareto_samples,
+        num_pareto_points=num_pareto_points,
+        optimizer_kwargs=optimizer_kwargs,
+    )
+    return {
+        "model": model,
+        "pareto_sets": pareto_sets,
+        "maximize": maximize,
+        "X_pending": X_pending,
+    }
+
+
+@acqf_input_constructor(qLowerBoundMultiObjectiveMaxValueEntropySearch)
+def construct_inputs_qLBMOMES(
+    model: Model,
+    training_data: MaybeDict[SupervisedDataset],
+    bounds: list[tuple[float, float]],
+    objective: MCMultiOutputObjective | None = None,
+    constraints_tuple: tuple[Tensor, Tensor] | None = None,
+    constraints: list[Callable[[Tensor], Tensor]] | None = None,
+    num_pareto_samples: int = 10,
+    num_pareto_points: int = 10,
+    optimizer_kwargs: dict[str, Any] | None = None,
+    X_pending: Tensor | None = None,
+    estimation_type: str = "LB",
+    num_samples: int = 64,
+) -> dict[str, Any]:
+    r"""Construct kwargs for ``qLowerBoundMultiObjectiveMaxValueEntropySearch``.
+
+    Args:
+        model: A fitted model with ``M`` outputs.
+        training_data: Dataset(s) used to train the model.
+        bounds: A list of tuples with the lower and upper bound of each parameter.
+        objective: See ``construct_inputs_qMOPES``.
+        constraints_tuple: Not supported. Must be None.
+        constraints: Not supported. Must be None.
+        num_pareto_samples: The number of Pareto fronts to sample from the model.
+        num_pareto_points: The number of points in each Pareto front.
+        optimizer_kwargs: Keyword arguments for ``random_search_optimizer``, which
+            computes the Pareto fronts.
+        X_pending: A ``m x d``-dim Tensor of pending points.
+        estimation_type: The entropy estimate: "0", "LB", "LB2", or "MC".
+        num_samples: The number of Monte Carlo samples for the "MC" estimate.
+
+    Returns:
+        A dict mapping kwarg names of the constructor to values.
+    """
+    _raise_if_constrained(constraints_tuple, constraints)
+    _, pareto_fronts, maximize = _sample_pareto_optimal_points(
+        training_data=training_data,
+        model=model,
+        bounds=bounds,
+        objective=objective,
+        num_pareto_samples=num_pareto_samples,
+        num_pareto_points=num_pareto_points,
+        optimizer_kwargs=optimizer_kwargs,
+    )
+    return {
+        "model": model,
+        "hypercell_bounds": compute_sample_box_decomposition(
+            pareto_fronts, maximize=maximize
+        ),
+        "X_pending": X_pending,
+        "estimation_type": estimation_type,
+        "num_samples": num_samples,
+    }
+
+
+@acqf_input_constructor(qLowerBoundMultiObjectiveJointEntropySearch)
+def construct_inputs_qLBMOJES(
+    model: Model,
+    training_data: MaybeDict[SupervisedDataset],
+    bounds: list[tuple[float, float]],
+    objective: MCMultiOutputObjective | None = None,
+    constraints_tuple: tuple[Tensor, Tensor] | None = None,
+    constraints: list[Callable[[Tensor], Tensor]] | None = None,
+    num_pareto_samples: int = 10,
+    num_pareto_points: int = 10,
+    optimizer_kwargs: dict[str, Any] | None = None,
+    X_pending: Tensor | None = None,
+    estimation_type: str = "LB",
+    num_samples: int = 64,
+) -> dict[str, Any]:
+    r"""Construct kwargs for ``qLowerBoundMultiObjectiveJointEntropySearch``.
+
+    See ``construct_inputs_qLBMOMES`` for the arguments.
+
+    Returns:
+        A dict mapping kwarg names of the constructor to values.
+    """
+    _raise_if_constrained(constraints_tuple, constraints)
+    pareto_sets, pareto_fronts, maximize = _sample_pareto_optimal_points(
+        training_data=training_data,
+        model=model,
+        bounds=bounds,
+        objective=objective,
+        num_pareto_samples=num_pareto_samples,
+        num_pareto_points=num_pareto_points,
+        optimizer_kwargs=optimizer_kwargs,
+    )
+    return {
+        "model": model,
+        "pareto_sets": pareto_sets,
+        "pareto_fronts": pareto_fronts,
+        "hypercell_bounds": compute_sample_box_decomposition(
+            pareto_fronts, maximize=maximize
+        ),
+        "X_pending": X_pending,
+        "estimation_type": estimation_type,
+        "num_samples": num_samples,
+    }
 
 
 @acqf_input_constructor(qBayesianActiveLearningByDisagreement)

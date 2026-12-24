@@ -576,20 +576,20 @@ class TestOptimizePosteriorSamples(BotorchTestCase):
         # Fix the random seed to prevent flaky failures.
         torch.manual_seed(1)
         dims = 2
-        dtype = torch.float64
+        tkwargs = {"device": self.device, "dtype": torch.float64}
         eps = 1e-4
         for_testing_speed_kwargs = {"raw_samples": 128, "num_restarts": 4}
         nums_optima = (1, 7)
         batch_shapes = ((), (2,), (3, 2))
         posterior_transforms = (
             None,
-            ScalarizedPosteriorTransform(weights=-torch.ones(1, dtype=dtype)),
+            ScalarizedPosteriorTransform(weights=-torch.ones(1, **tkwargs)),
         )
         for num_optima, batch_shape, posterior_transform in itertools.product(
             nums_optima, batch_shapes, posterior_transforms
         ):
-            bounds = torch.tensor([[0, 1]] * dims, dtype=dtype).T
-            X = torch.rand(*batch_shape, 4, dims, dtype=dtype)
+            bounds = torch.tensor([[0, 1]] * dims, **tkwargs).T
+            X = torch.rand(*batch_shape, 4, dims, **tkwargs)
             Y = torch.pow(X - 0.5, 2).sum(dim=-1, keepdim=True)
 
             # having a noiseless model all but guarantees that the found optima
@@ -627,7 +627,7 @@ class TestOptimizePosteriorSamples(BotorchTestCase):
             else:
                 self.assertTrue(torch.all(f_opt > Y_queries.max(dim=-2).values))
 
-        obj = LinearMCObjective(weights=-torch.ones(1, dtype=dtype))
+        obj = LinearMCObjective(weights=-torch.ones(1, **tkwargs))
         X_opt, f_opt = optimize_posterior_samples(
             paths=paths,
             bounds=bounds,
@@ -640,7 +640,7 @@ class TestOptimizePosteriorSamples(BotorchTestCase):
         # Fix the random seed to prevent flaky failures.
         torch.manual_seed(1)
         dims = 2
-        dtype = torch.float64
+        tkwargs = {"device": self.device, "dtype": torch.float64}
         eps = 1e-4
         for_testing_speed_kwargs = {"raw_samples": 128, "num_restarts": 4}
         num_optima = 5
@@ -648,8 +648,8 @@ class TestOptimizePosteriorSamples(BotorchTestCase):
 
         # test that multi-output models are supported if there is an appropriate
         # scalarization
-        bounds = torch.tensor([[0, 1]] * dims, dtype=dtype).T
-        X = torch.rand(*batch_shape, 4, dims, dtype=dtype)
+        bounds = torch.tensor([[0, 1]] * dims, **tkwargs).T
+        X = torch.rand(*batch_shape, 4, dims, **tkwargs)
         Y1 = torch.pow(X - 0.5, 2).sum(dim=-1, keepdim=True)
         Y2 = torch.cos(X * 3).sum(dim=-1, keepdim=True)
         Y = torch.cat([Y1, Y2], dim=-1)
@@ -658,7 +658,7 @@ class TestOptimizePosteriorSamples(BotorchTestCase):
         model = SingleTaskGP(X, Y, torch.full_like(Y, eps))
         model.covar_module.lengthscale = 0.5
         posterior_transform = ScalarizedPosteriorTransform(
-            weights=torch.ones(2, dtype=dtype)
+            weights=torch.ones(2, **tkwargs)
         )
         paths = get_matheron_path_model(
             model=model,
