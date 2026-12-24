@@ -18,6 +18,17 @@ from gpytorch.priors.torch_priors import GammaPrior
 from torch import Tensor
 
 
+def _polynomial_kernel(base: Tensor, power: Tensor) -> Tensor:
+    r"""Evaluate ``base^power``, interpolating linearly between integer powers.
+
+    For ``base = 1 + x_1^T x_2``, the binomial series of ``base^power`` has negative
+    coefficients if ``power`` is not an integer, so that ``base^power`` is not
+    positive semi-definite. A convex combination of integer powers is.
+    """
+    lower = power.detach().floor()
+    return base.pow(lower) * (1 + (power - lower) * (base - 1))
+
+
 class LinearTruncatedFidelityKernel(Kernel):
     r"""GPyTorch Linear Truncated Fidelity Kernel.
 
@@ -39,6 +50,11 @@ class LinearTruncatedFidelityKernel(Kernel):
     - ``c_2`` is the interaction term with four deterministic terms and the
         polynomial kernel between ``x_1[..., [f_1, f_2]]`` and
         ``x_2[..., [f_1, f_2]]``.
+
+    The polynomial kernel ``(1 + t)^p`` is positive semi-definite only if ``p`` is an
+    integer. For other values of ``p``, the kernel interpolates linearly in ``p``
+    between the polynomial kernels of the two adjacent integer orders, which is
+    positive semi-definite for every ``p >= 0``.
 
     Example:
         >>> x = torch.randn(10, 5)
@@ -213,7 +229,7 @@ class LinearTruncatedFidelityKernel(Kernel):
         if not diag:
             x21t_ = x21t_.transpose(-1, -2)
         cross_term_1 = (1 - x11_) * (1 - x21t_)
-        bias_factor = cross_term_1 * (1 + x11_ * x21t_).pow(power)
+        bias_factor = cross_term_1 * _polynomial_kernel(1 + x11_ * x21t_, power)
 
         if len(self.fidelity_dims) > 1:
             # clamp to avoid numerical issues
@@ -225,14 +241,16 @@ class LinearTruncatedFidelityKernel(Kernel):
             x1b_ = torch.cat([x11_, x12_], dim=-1)
             if diag:
                 x2bt_ = torch.cat([x21t_, x22t_], dim=-1)
-                k = (1 + (x1b_ * x2bt_).sum(dim=-1, keepdim=True)).pow(power)
+                k = _polynomial_kernel(
+                    1 + (x1b_ * x2bt_).sum(dim=-1, keepdim=True), power
+                )
             else:
                 x22t_ = x22t_.transpose(-1, -2)
                 x2bt_ = torch.cat([x21t_, x22t_], dim=-2)
-                k = (1 + x1b_ @ x2bt_).pow(power)
+                k = _polynomial_kernel(1 + x1b_ @ x2bt_, power)
 
             cross_term_2 = (1 - x12_) * (1 - x22t_)
-            bias_factor += cross_term_2 * (1 + x12_ * x22t_).pow(power)
+            bias_factor += cross_term_2 * _polynomial_kernel(1 + x12_ * x22t_, power)
             bias_factor += cross_term_2 * cross_term_1 * k
 
         if diag:

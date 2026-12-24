@@ -9,6 +9,7 @@ import itertools
 import torch
 from botorch.exceptions import UnsupportedError
 from botorch.models.kernels.linear_truncated_fidelity import (
+    _polynomial_kernel,
     LinearTruncatedFidelityKernel,
 )
 from botorch.utils.testing import BotorchTestCase
@@ -152,6 +153,41 @@ class TestLinearTruncatedFidelityKernel(BotorchTestCase, BaseKernelTestCase):
         kernel.initialize(power=1)
         actual_value = torch.tensor(1, dtype=torch.float).view_as(kernel.power)
         self.assertLess(torch.linalg.norm(kernel.power - actual_value), 1e-5)
+
+    def test_positive_semi_definite_for_fractional_power(self) -> None:
+        # ``(1 + t)^p`` itself is not positive semi-definite for fractional ``p``.
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        fidelity = torch.linspace(0, 1, 5, **tkwargs)
+        for num_fidelities in (1, 2):
+            fidelities = torch.cartesian_prod(*[fidelity] * num_fidelities)
+            fidelities = fidelities.view(-1, num_fidelities)
+            X = torch.cat([torch.full_like(fidelities[:, :1], 0.5), fidelities], dim=-1)
+            kernel = LinearTruncatedFidelityKernel(
+                fidelity_dims=list(range(1, num_fidelities + 1)),
+                dimension=num_fidelities + 1,
+            ).to(**tkwargs)
+            for power in (0.3, 1.0, 1.5, 2.0, 2.5):
+                with self.subTest(num_fidelities=num_fidelities, power=power):
+                    kernel.power = power
+                    covar = kernel(X).to_dense()
+                    min_eigenvalue = torch.linalg.eigvalsh(covar)[0].item()
+                    self.assertGreater(min_eigenvalue, -1e-12 * covar.trace().item())
+                    self.assertAllClose(kernel(X, diag=True), covar.diagonal())
+
+    def test_power_interpolates_between_integers(self) -> None:
+        base = torch.tensor([1.0, 1.4, 2.0], device=self.device, dtype=torch.double)
+        for power, expected, expected_grad in (
+            (2.0, base**2, base**3 - base**2),
+            (2.25, 0.75 * base**2 + 0.25 * base**3, base**3 - base**2),
+            (0.5, 0.5 + 0.5 * base, base - 1),
+        ):
+            with self.subTest(power=power):
+                p = torch.tensor(power, device=self.device, dtype=torch.double)
+                p.requires_grad_()
+                value = _polynomial_kernel(base, p)
+                self.assertAllClose(value, expected)
+                (grad,) = torch.autograd.grad(value.sum(), p)
+                self.assertAllClose(grad, expected_grad.sum())
 
     def test_initialize_power_batch(self):
         kernel = LinearTruncatedFidelityKernel(
