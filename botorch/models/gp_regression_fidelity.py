@@ -232,6 +232,9 @@ def _check_fidelity_range(
     fidelity_dims = list(data_fidelities or [])
     if linear_truncated and iteration_fidelity is not None:
         fidelity_dims.append(iteration_fidelity)
+    # Construction does not fail for missing columns, so they are ignored here.
+    d = X.shape[-1]
+    fidelity_dims = [i for i in fidelity_dims if -d <= i < d]
     fidelities = X[..., fidelity_dims]
     # The tolerance allows for rounding errors of the input transform.
     if ((fidelities < -1e-6) | (fidelities > 1 + 1e-6)).any():

@@ -120,6 +120,8 @@ class TestSingleTaskMultiFidelityGP(BotorchTestCase):
             (train_X, {"iteration_fidelity": 1}, False, None, False),
             (scaled_X, {"data_fidelities": [1]}, True, None, False),
             (train_X, {"data_fidelities": [1]}, True, normalize, False),
+            # Missing columns are ignored.
+            (scaled_X, {"data_fidelities": [3]}, True, None, False),
         ):
             with (
                 self.subTest(
