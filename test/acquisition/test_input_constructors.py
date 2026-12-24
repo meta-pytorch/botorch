@@ -2031,19 +2031,30 @@ class TestKGandESAcquisitionFunctionInputConstructors(InputConstructorBaseTestCa
         self.assertEqual(len(kwargs["optimal_outputs"].shape), 2)
         qJointEntropySearch(**kwargs)
 
+    def test_construct_inputs_jes_device(self) -> None:
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        X = torch.rand(4, 2, **tkwargs)
+        model = SingleTaskGP(X, X.sum(dim=-1, keepdim=True))
+        func = get_acqf_input_constructor(qJointEntropySearch)
+        kwargs = func(model=model, bounds=[(0.0, 1.0)] * 2, num_optima=2)
+        for name in ("optimal_inputs", "optimal_outputs"):
+            self.assertEqual(kwargs[name].device.type, self.device.type)
+            self.assertEqual(kwargs[name].dtype, torch.double)
+        acqf = qJointEntropySearch(**kwargs)
+        self.assertEqual(acqf(X[:2].unsqueeze(-2)).shape, torch.Size([2]))
+
     def test_construct_inputs_pes(self) -> None:
         func = get_acqf_input_constructor(qPredictiveEntropySearch)
+        tkwargs = {"device": self.device, "dtype": torch.double}
         # The outcome is maximized at x=1 and minimized at x=0.
-        X = torch.linspace(0, 1, 6, dtype=torch.double).unsqueeze(-1)
+        X = torch.linspace(0, 1, 6, **tkwargs).unsqueeze(-1)
         model = SingleTaskGP(X, X, train_Yvar=torch.full_like(X, 1e-6))
-        X_pending = torch.rand(1, 1, dtype=torch.double)
+        X_pending = torch.rand(1, 1, **tkwargs)
         for weight, maximize in ((None, True), (2.0, True), (-2.0, False)):
             posterior_transform = (
                 None
                 if weight is None
-                else ScalarizedPosteriorTransform(
-                    torch.tensor([weight], dtype=torch.double)
-                )
+                else ScalarizedPosteriorTransform(torch.tensor([weight], **tkwargs))
             )
             kwargs = func(
                 model=model,
@@ -2057,7 +2068,7 @@ class TestKGandESAcquisitionFunctionInputConstructors(InputConstructorBaseTestCa
             self.assertEqual(kwargs["optimal_inputs"].shape, torch.Size([3, 1]))
             self.assertAllClose(
                 kwargs["optimal_inputs"],
-                torch.full((3, 1), float(maximize), dtype=torch.double),
+                torch.full((3, 1), float(maximize), **tkwargs),
                 atol=0.2,
             )
             acqf = qPredictiveEntropySearch(**kwargs)
@@ -2074,14 +2085,15 @@ class TestKGandESAcquisitionFunctionInputConstructors(InputConstructorBaseTestCa
             func(model=model, bounds=[(0.0, 1.0)], constraints=[lambda Y: Y[..., 0]])
 
     def test_construct_inputs_multi_objective_entropy_search(self) -> None:
+        tkwargs = {"device": self.device, "dtype": torch.double}
         # The Pareto set of the maximization problem is given by 0.25 <= x <= 0.75.
         # If the outcomes are negated, this is the set of the minimization problem.
-        X = torch.linspace(0, 1, 9, dtype=torch.double).unsqueeze(-1)
+        X = torch.linspace(0, 1, 9, **tkwargs).unsqueeze(-1)
         Y = torch.cat([-((X - 0.25) ** 2), -((X - 0.75) ** 2)], dim=-1)
         dataset = SupervisedDataset(
             X, Y, feature_names=["X1"], outcome_names=["Y1", "Y2"]
         )
-        ones = torch.ones(2, dtype=torch.double)
+        ones = torch.ones(2, **tkwargs)
         problems = (
             (Y, None, True),
             (Y, IdentityMCMultiOutputObjective(), True),
@@ -2094,7 +2106,7 @@ class TestKGandESAcquisitionFunctionInputConstructors(InputConstructorBaseTestCa
             "num_pareto_points": 3,
             "optimizer_kwargs": {"pop_size": 128},
         }
-        X_pending = torch.rand(1, 1, dtype=torch.double)
+        X_pending = torch.rand(1, 1, **tkwargs)
         acqf_classes = (
             qMultiObjectivePredictiveEntropySearch,
             qLowerBoundMultiObjectiveMaxValueEntropySearch,

@@ -2055,10 +2055,9 @@ def construct_inputs_qJES(
     estimation_type: str = "LB",
     num_samples: int = 64,
 ):
-    dtype = model.train_targets.dtype
     optimal_inputs, optimal_outputs = get_optimal_samples(
         model=model,
-        bounds=torch.as_tensor(bounds, dtype=dtype).T,
+        bounds=torch.as_tensor(bounds).to(model.train_targets).T,
         num_optima=num_optima,
         posterior_transform=posterior_transform,
         return_transformed=True,

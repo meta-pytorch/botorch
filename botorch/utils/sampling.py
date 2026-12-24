@@ -1041,7 +1041,9 @@ def optimize_posterior_samples(
         return res.squeeze(-1)
 
     candidate_set = unnormalize(
-        SobolEngine(dimension=bounds.shape[1], scramble=True).draw(n=raw_samples),
+        SobolEngine(dimension=bounds.shape[1], scramble=True)
+        .draw(n=raw_samples)
+        .to(bounds),
         bounds=bounds,
     )
     # queries all samples on all candidates - output shape
