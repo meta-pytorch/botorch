@@ -5,12 +5,18 @@
 # LICENSE file in the root directory of this source tree.
 
 import torch
+from botorch import settings
 from botorch.acquisition.acquisition import (
     AcquisitionFunction,
     MCSamplerMixin,
     MultiModelAcquisitionFunction,
     OneShotAcquisitionFunction,
 )
+from botorch.acquisition.logei import qLogNoisyExpectedImprovement
+from botorch.acquisition.multi_objective.logei import (
+    qLogNoisyExpectedHypervolumeImprovement,
+)
+from botorch.models.gp_regression import SingleTaskGP
 from botorch.models.model import ModelDict
 from botorch.sampling.normal import IIDNormalSampler
 from botorch.sampling.stochastic_samplers import StochasticSampler
@@ -55,6 +61,41 @@ class TestMCSamplerMixin(BotorchTestCase):
         sampler = IIDNormalSampler(sample_shape=torch.Size([2]))
         acqf.sampler = sampler
         self.assertIs(acqf.sampler, sampler)
+
+    def test_default_sample_shape_setting(self):
+        mm = MockModel(MockPosterior(samples=torch.rand(1, 2)))
+        acqf_before = DummyMCAcqf(model=mm, sampler=None)
+        sampler = IIDNormalSampler(sample_shape=torch.Size([2]))
+        with settings.default_sample_shape([3, 4]):
+            acqf = DummyMCAcqf(model=mm, sampler=None)
+            acqf_with_sampler = DummyMCAcqf(model=mm, sampler=sampler)
+            self.assertEqual(acqf_before.sample_shape, torch.Size([512]))
+        # The value is read at construction, so it is used outside of the context.
+        self.assertEqual(acqf.sample_shape, torch.Size([3, 4]))
+        samples = acqf.get_posterior_samples(mm._posterior)
+        self.assertEqual(samples.shape, torch.Size([3, 4, 1, 2]))
+        self.assertEqual(acqf.sampler.sample_shape, torch.Size([3, 4]))
+        self.assertEqual(acqf_with_sampler.sample_shape, torch.Size([2]))
+        # The class default is not modified.
+        self.assertEqual(
+            DummyMCAcqf(model=mm, sampler=None).sample_shape, torch.Size([512])
+        )
+
+    def test_default_sample_shape_setting_with_noisy_acqfs(self):
+        # These acquisition functions sample from the posterior in the constructor.
+        X = torch.rand(4, 2, dtype=torch.double)
+        soo_model = SingleTaskGP(X, X.sum(dim=-1, keepdim=True))
+        moo_model = SingleTaskGP(X, X)
+        with settings.default_sample_shape(torch.Size([5])):
+            acqfs = [
+                qLogNoisyExpectedImprovement(soo_model, X_baseline=X),
+                qLogNoisyExpectedHypervolumeImprovement(
+                    moo_model, ref_point=[0.0, 0.0], X_baseline=X
+                ),
+            ]
+        for acqf in acqfs:
+            self.assertEqual(acqf.sampler.sample_shape, torch.Size([5]))
+            self.assertEqual(acqf(X[:1]).shape, torch.Size([1]))
 
 
 class TestMultiModelAcquisitionFunction(BotorchTestCase):
