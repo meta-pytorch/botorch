@@ -213,6 +213,21 @@ class TestInputDataChecks(BotorchTestCase):
         validate_input_scaling(
             train_X=train_X, train_Y=train_Y, raise_on_fail=True, check_nans_only=True
         )
+        # check that only the standardization check is skipped when
+        # ignore_Y_standardization is True
+        validate_input_scaling(
+            train_X=torch.tensor([[0.0], [1.0]]),
+            train_Y=torch.tensor([[0.0], [1.0]]),
+            raise_on_fail=True,
+            ignore_Y_standardization=True,
+        )
+        with self.assertRaisesRegex(InputDataError, "input features"):
+            validate_input_scaling(
+                train_X=train_X,
+                train_Y=train_Y,
+                raise_on_fail=True,
+                ignore_Y_standardization=True,
+            )
         # check that no errors are being raised if everything is standardized
         train_X_min = train_X.min(dim=-1, keepdim=True)[0]
         train_X_max = train_X.max(dim=-1, keepdim=True)[0]

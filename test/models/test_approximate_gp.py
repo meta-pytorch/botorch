@@ -9,7 +9,7 @@ import warnings
 
 import torch
 from botorch.acquisition.objective import ScalarizedPosteriorTransform
-from botorch.exceptions.warnings import UserInputWarning
+from botorch.exceptions.warnings import InputDataWarning, UserInputWarning
 from botorch.fit import fit_gpytorch_mll
 from botorch.models.approximate_gp import (
     _SingleTaskVariationalGP,
@@ -26,9 +26,12 @@ from botorch.posteriors import GPyTorchPosterior, TransformedPosterior
 from botorch.posteriors.torch import TorchPosterior
 from botorch.utils.testing import BotorchTestCase
 from gpytorch.likelihoods import (
+    BernoulliLikelihood,
     BetaLikelihood,
     GaussianLikelihood,
+    LaplaceLikelihood,
     MultitaskGaussianLikelihood,
+    StudentTLikelihood,
 )
 from gpytorch.mlls import VariationalELBO
 from gpytorch.variational import (
@@ -372,6 +375,36 @@ class TestSingleTaskVariationalGP(BotorchTestCase):
         # GPyTorchPosterior.rsample would unsqueeze(-1), adding an extra dim.
         samples = posterior.rsample(sample_shape=torch.Size([2]))
         self.assertEqual(samples.shape, torch.Size([2, 10, 5]))
+
+    def test_standardization_warning_depends_on_likelihood(self) -> None:
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        train_X = torch.linspace(0, 1, 10, **tkwargs).unsqueeze(-1)
+        binary_Y = (train_X > 0.3).to(train_X)
+        for likelihood, scale_X, expected in (
+            (None, 1.0, ["Data (outcome observations)"]),
+            (GaussianLikelihood(), 1.0, ["Data (outcome observations)"]),
+            (StudentTLikelihood(), 1.0, ["Data (outcome observations)"]),
+            (LaplaceLikelihood(), 1.0, ["Data (outcome observations)"]),
+            (BernoulliLikelihood(), 1.0, []),
+            # The inputs are checked for all likelihoods.
+            (BernoulliLikelihood(), 2.0, ["Data (input features)"]),
+        ):
+            with (
+                self.subTest(likelihood=likelihood, scale_X=scale_X),
+                warnings.catch_warnings(record=True) as ws,
+            ):
+                warnings.simplefilter("always")
+                SingleTaskVariationalGP(
+                    train_X=scale_X * train_X, train_Y=binary_Y, likelihood=likelihood
+                )
+                messages = [
+                    str(w.message)
+                    for w in ws
+                    if issubclass(w.category, InputDataWarning)
+                ]
+                self.assertEqual(len(messages), len(expected))
+                for message, prefix in zip(messages, expected, strict=True):
+                    self.assertTrue(message.startswith(prefix))
 
     def test_input_transform(self) -> None:
         train_X = torch.linspace(1, 3, 10, dtype=torch.double)[:, None]

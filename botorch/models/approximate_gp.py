@@ -54,9 +54,12 @@ from gpytorch.distributions import MultivariateNormal
 from gpytorch.kernels import Kernel
 from gpytorch.likelihoods import (
     GaussianLikelihood,
+    LaplaceLikelihood,
     Likelihood,
     MultitaskGaussianLikelihood,
+    StudentTLikelihood,
 )
+from gpytorch.likelihoods.gaussian_likelihood import _GaussianLikelihoodBase
 from gpytorch.means import ConstantMean, Mean
 from gpytorch.models import ApproximateGP
 from gpytorch.utils.memoize import clear_cache_hook
@@ -78,6 +81,14 @@ TRANSFORM_WARNING = (
     "undesirable. If you do intend to train in minibatches, we recommend "
     "you not use a {ttype} transform and instead pre-transform your whole "
     "data set before fitting the model."
+)
+
+# Likelihoods of real-valued targets that are centered at the latent function. Only
+# for these likelihoods is it meaningful to standardize the targets.
+_STANDARDIZABLE_LIKELIHOODS = (
+    _GaussianLikelihoodBase,
+    LaplaceLikelihood,
+    StudentTLikelihood,
 )
 
 
@@ -105,6 +116,9 @@ class ApproximateGPyTorchModel(GPyTorchModel):
             likelihood: Instance of a GPyTorch likelihood. If omitted, uses a
                 either a ``GaussianLikelihood`` (if ``num_outputs=1``) or a
                 ``MultitaskGaussianLikelihood``(if ``num_outputs>1``).
+                If the targets are not real-valued under the likelihood (e.g.
+                ``BernoulliLikelihood``), ``train_Y`` is not expected to be
+                standardized.
             num_outputs: Number of outputs expected for the GP model.
             args: Optional positional arguments passed to the
                 ``_SingleTaskVariationalGP`` constructor if no model is provided.
@@ -408,6 +422,10 @@ class SingleTaskVariationalGP(ApproximateGPyTorchModel):
                 train_X=transformed_X,
                 train_Y=train_Y,
                 check_nans_only=covar_module is not None,
+                ignore_Y_standardization=not (
+                    likelihood is None
+                    or isinstance(likelihood, _STANDARDIZABLE_LIKELIHOODS)
+                ),
             )
             if train_Y.shape[-1] != num_outputs:
                 num_outputs = train_Y.shape[-1]
