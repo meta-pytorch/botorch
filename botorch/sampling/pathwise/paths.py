@@ -233,7 +233,17 @@ class GeneralizedLinearPath(SamplePath):
             # before the other batch dimensions, starting from the left.
             x = x.unsqueeze(-3)
         feat = self.feature_map(x, **kwargs)
-        out = (feat @ self.weight.unsqueeze(-1)).squeeze(-1)
+        weight = self.weight
+        num_sample_dims = weight.ndim - feat.ndim + 1
+        if num_sample_dims > 0:
+            # The features are shared by all samples. Treat the samples as columns of
+            # a single matrix multiplication, which avoids expanding the features to
+            # `sample_shape x batch_shape x q x num_features`.
+            sample_shape = weight.shape[:num_sample_dims]
+            weight = weight.flatten(end_dim=num_sample_dims - 1).movedim(0, -1)
+            out = (feat @ weight).movedim(-1, 0).unflatten(0, sample_shape)
+        else:
+            out = (feat @ weight.unsqueeze(-1)).squeeze(-1)
         return out if self.bias_module is None else out + self.bias_module(x)
 
     def set_ensemble_as_batch(self, ensemble_as_batch: bool) -> None:
