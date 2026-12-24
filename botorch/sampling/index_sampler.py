@@ -64,6 +64,7 @@ class IndexSampler(MCSampler):
                         .argmax(dim=-1)
                         .view(self.sample_shape + (1,) * len(posterior.batch_shape))
                         .expand(target_shape)
+                        .clone()  # ``load_state_dict`` updates the buffer in-place
                     )
                 else:  # batched ensemble weights, draw per batch
                     base_samples = (

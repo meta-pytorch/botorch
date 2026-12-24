@@ -11,6 +11,14 @@ from botorch.utils.testing import BotorchTestCase
 
 
 class TestIndexSampler(BotorchTestCase):
+    def test_load_state_dict_after_sampling(self) -> None:
+        posterior = EnsemblePosterior(torch.rand(3, 4, 2, 1, device=self.device))
+        samplers = [IndexSampler(torch.Size([5]), seed=seed) for seed in (0, 1)]
+        for sampler in samplers:
+            sampler(posterior)
+        samplers[1].load_state_dict(samplers[0].state_dict())
+        self.assertTrue(torch.equal(samplers[0].base_samples, samplers[1].base_samples))
+
     def test_index_sampler(self):
         # Basic usage.
         posterior = EnsemblePosterior(
