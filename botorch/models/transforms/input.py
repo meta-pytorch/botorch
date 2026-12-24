@@ -187,7 +187,7 @@ class BatchBroadcastedInputTransform(InputTransform, ModuleDict):
         Example:
             >>> tf1 = Normalize(d=2)
             >>> tf2 = InputStandardize(d=2)
-            >>> tf = BatchBroadcastedTransformList(transforms=[tf1, tf2])
+            >>> tf = BatchBroadcastedInputTransform(transforms=[tf1, tf2])
         """
         super().__init__()
         self.transform_on_train = False
@@ -683,17 +683,17 @@ class Normalize(AffineInputTransform):
         Example:
             >>> t = Normalize(d=2)
             >>> t(torch.tensor([[3., 2.], [3., 6.]]))
-            ... tensor([[3., 2.],
-            ...         [3., 6.]])
+            tensor([[3., 0.],
+                    [3., 1.]])
             >>> t.eval()
-            ... Normalize()
+            Normalize()
             >>> t(torch.tensor([[3.5, 2.8]]))
-            ... tensor([[3.5, 0.2]])
+            tensor([[3.5000, 0.2000]])
             >>> t.bounds
-            ... tensor([[0., 2.],
-            ...         [1., 6.]])
+            tensor([[0., 2.],
+                    [1., 6.]])
             >>> t.coefficient
-            ... tensor([[1., 4.]])
+            tensor([[1., 4.]])
         """
         if learn_bounds is not None:
             self.learn_coefficients = learn_bounds
@@ -899,20 +899,21 @@ class Round(InputTransform):
 
     Example:
         >>> bounds = torch.tensor([[0, 5], [0, 1], [0, 1]]).t()
+        >>> d = bounds.shape[-1]
         >>> integer_indices = [0]
         >>> categorical_features = {1: 2}
         >>> unnormalize_tf = Normalize(
-        >>>     d=d,
-        >>>     bounds=bounds,
-        >>>     transform_on_eval=True,
-        >>>     transform_on_train=True,
-        >>>     reverse=True,
-        >>> )
+        ...     d=d,
+        ...     bounds=bounds,
+        ...     transform_on_eval=True,
+        ...     transform_on_train=True,
+        ...     reverse=True,
+        ... )
         >>> round_tf = Round(integer_indices, categorical_features)
         >>> normalize_tf = Normalize(d=d, bounds=bounds)
         >>> tf = ChainedInputTransform(
-        >>>     tf1=unnormalize_tf, tf2=round_tf, tf3=normalize_tf
-        >>> )
+        ...     tf1=unnormalize_tf, tf2=round_tf, tf3=normalize_tf
+        ... )
     """
 
     def __init__(
@@ -1282,15 +1283,17 @@ class AppendFeatures(InputTransform):
         >>> # We consider 1D ``x`` and 1D ``w``, with ``W`` having a
         >>> # uniform distribution over [0, 1]
         >>> model = SingleTaskGP(
-        ...     train_X=torch.rand(10, 2),
-        ...     train_Y=torch.randn(10, 1),
-        ...     input_transform=AppendFeatures(feature_set=torch.rand(10, 1))
+        ...     train_X=torch.rand(10, 2, dtype=torch.double),
+        ...     train_Y=torch.randn(10, 1, dtype=torch.double),
+        ...     input_transform=AppendFeatures(
+        ...         feature_set=torch.rand(10, 1, dtype=torch.double)
+        ...     ),
         ... )
         >>> mll = ExactMarginalLogLikelihood(model.likelihood, model)
-        >>> fit_gpytorch_mll(mll)
-        >>> test_x = torch.rand(3, 1)
+        >>> _ = fit_gpytorch_mll(mll)
+        >>> test_x = torch.rand(3, 1, dtype=torch.double)
         >>> # ``posterior_samples`` is a ``10 x 30 x 1``-dim tensor
-        >>> posterior_samples = model.posterior(test_x).rsamples(torch.size([10]))
+        >>> posterior_samples = model.posterior(test_x).rsample(torch.Size([10]))
         >>> risk_measure = VaR(alpha=0.8, n_w=10)
         >>> # ``risk_measure_samples`` is a ``10 x 3``-dim tensor of samples of the
         >>> # risk measure VaR

@@ -42,14 +42,14 @@ class BufferDict(Module):
 
         class MyModule(nn.Module):
             def __init__(self):
-                super(MyModule, self).__init__()
-                self.buffers = nn.BufferDict({
-                        'left': torch.randn(5, 10),
-                        'right': torch.randn(5, 10)
+                super().__init__()
+                self.my_buffers = BufferDict({
+                    'left': torch.randn(5, 10),
+                    'right': torch.randn(5, 10),
                 })
 
             def forward(self, x, choice):
-                x = self.buffers[choice].mm(x)
+                x = self.my_buffers[choice].mm(x)
                 return x
     """
 

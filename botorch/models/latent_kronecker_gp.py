@@ -76,8 +76,8 @@ class LatentKroneckerGP(GPyTorchModel, ExactGP, FantasizeMixin):
         >>> model = LatentKroneckerGP(train_X, train_T, train_Y)
         >>> mll = ExactMarginalLogLikelihood(model.likelihood, model)
         >>> with model.use_iterative_methods():
-        >>>     fit_gpytorch_mll(mll)
-        >>>     samples = model.posterior(test_X, test_T).rsample()
+        ...     _ = fit_gpytorch_mll(mll)
+        ...     samples = model.posterior(test_X, test_T).rsample()
     """
 
     def __init__(
