@@ -24,7 +24,7 @@ dependencies = [
     "typing_extensions",
     "pyre_extensions",
     "gpytorch>=1.15.2",
-    "linear_operator>=0.6.1",
+    "linear_operator>=0.6.2",
     "torch>=2.4",
     "scipy",
     "multipledispatch",
@@ -40,9 +40,9 @@ pymoo = [
 # JAX/NumPyro are only needed to fit fully Bayesian models (e.g.
 # ``SaasFullyBayesianSingleTaskGP``), which run NUTS via NumPyro.
 fully_bayesian = [
-    "jax>=0.4.35,<0.10",
-    "jaxlib>=0.4.35,<0.10",
-    "numpyro>=0.18.0",
+    "jax>=0.7.0",
+    "jaxlib>=0.7.0",
+    "numpyro>=0.22.0",
 ]
 
 # pandas/pyarrow are only needed by the LCBench benchmark data loader in
@@ -52,6 +52,11 @@ lcbench = [
     "pyarrow",
 ]
 
+pfns = [
+    "pfns",
+    "requests",
+]
+
 test = [
     "botorch[fully_bayesian]",
     "botorch[lcbench]",
@@ -59,7 +64,6 @@ test = [
     "pytest-cov",
     "requests",
     "pymoo",
-    "pfns"
 ]
 
 dev = [
@@ -80,6 +84,7 @@ tutorials = [
     "memory_profiler",
     "papermill",
     "pykeops",
+    "requests",
     "torchvision",
     "mdformat",
     "pandas",

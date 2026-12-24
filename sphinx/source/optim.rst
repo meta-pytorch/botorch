@@ -65,6 +65,12 @@ Batched L-BFGS-B Scipy Port
 .. automodule:: botorch.optim.batched_lbfgs_b
     :members:
 
+Batched SLSQP Scipy Port
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. automodule:: botorch.optim.batched_slsqp
+    :members:
+
 Utilities
 -------------------------------------------
 

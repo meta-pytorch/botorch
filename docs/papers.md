@@ -22,7 +22,7 @@ Here is an incomplete selection of peer-reviewed Bayesian optimization papers th
 
 - [BoFire: Bayesian Optimization Framework Intended for Real Experiments](https://www.jmlr.org/papers/v26/24-1540.html). Johannes P. Dürholt, Thomas S. Asche, Johanna Kleinekorte, Gabriel Mancino-Ball,  Benjamin Schiller, Simon Sung, Julian Keupp, Aaron Osburg, Toby Boyne, Ruth Misener, Rosona Eldred, Chrysoula Kappatou, Robert M. Lee, Dominik Linzner, Wagner Steuer Costa, David Walz, Niklas Wulkow, Behrang Shafei. Journal of Machine Learning Research, 2025.
 
-- [Best Practices for Multi-fidelity Bayesian Optimization in Materials and Molecular Research](https://www.nature.com/articles/s43588-025-00001-0). Víctor Sabanza-Gil, Riccardo Barbano, Daniel Pacheco Gutiérrez, Jeremy S. Luterbacher, José Miguel Hernández-Lobato, Philippe Schwaller, Loïc Roch. Nature Computational Science 2025.
+- [Best Practices for Multi-fidelity Bayesian Optimization in Materials and Molecular Research](https://www.nature.com/articles/s43588-025-00822-9). Víctor Sabanza-Gil, Riccardo Barbano, Daniel Pacheco Gutiérrez, Jeremy S. Luterbacher, José Miguel Hernández-Lobato, Philippe Schwaller, Loïc Roch. Nature Computational Science 2025.
 
 - [Return of the Latent Space COWBOYS: Re-thinking the Use of VAEs for Bayesian Optimisation of Structured Spaces](https://arxiv.org/abs/2507.03910). Henry B. Moss, Sebastian W. Ober, Tom Diethe. ICML 2025.
 

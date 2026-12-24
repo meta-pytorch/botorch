@@ -179,24 +179,22 @@ def batch_cross_validation(
         >>> from botorch.cross_validation import (
         ...     batch_cross_validation, gen_loo_cv_folds
         ... )
-        >>>
         >>> from botorch.models import SingleTaskGP
         >>> from botorch.models.transforms.input import Normalize
-        >>> from botorch.models.transforms.outcome import Standardize
         >>> from gpytorch.mlls import ExactMarginalLogLikelihood
-
-        >>> train_X = torch.rand(10, 1)
+        >>>
+        >>> train_X = torch.rand(10, 1, dtype=torch.double)
         >>> train_Y = torch.rand_like(train_X)
         >>> cv_folds = gen_loo_cv_folds(train_X, train_Y)
         >>> input_transform = Normalize(d=train_X.shape[-1])
         >>>
         >>> cv_results = batch_cross_validation(
-        ...    model_cls=SingleTaskGP,
-        ...    mll_cls=ExactMarginalLogLikelihood,
-        ...    cv_folds=cv_folds,
-        ...    model_init_kwargs={
-        ...        "input_transform": input_transform,
-        ...    },
+        ...     model_cls=SingleTaskGP,
+        ...     mll_cls=ExactMarginalLogLikelihood,
+        ...     cv_folds=cv_folds,
+        ...     model_init_kwargs={
+        ...         "input_transform": input_transform,
+        ...     },
         ... )
     """
     if issubclass(model_cls, MultiTaskGP):
@@ -296,7 +294,7 @@ def loo_cv(
         >>> train_Y = torch.sin(train_X).sum(dim=-1, keepdim=True)
         >>> model = SingleTaskGP(train_X, train_Y)
         >>> mll = ExactMarginalLogLikelihood(model.likelihood, model)
-        >>> fit_gpytorch_mll(mll)
+        >>> _ = fit_gpytorch_mll(mll)
         >>> loo_results = loo_cv(model)
         >>> loo_results.posterior.mean.shape
         torch.Size([20, 1, 1])
@@ -391,7 +389,7 @@ def efficient_loo_cv(
         >>> train_Y = torch.sin(train_X).sum(dim=-1, keepdim=True)
         >>> model = SingleTaskGP(train_X, train_Y)
         >>> mll = ExactMarginalLogLikelihood(model.likelihood, model)
-        >>> fit_gpytorch_mll(mll)
+        >>> _ = fit_gpytorch_mll(mll)
         >>> loo_results = efficient_loo_cv(model)
         >>> loo_results.posterior.mean.shape
         torch.Size([20, 1, 1])
@@ -817,16 +815,18 @@ def ensemble_loo_cv(
     Example:
         >>> import torch
         >>> from botorch.cross_validation import ensemble_loo_cv
-        >>> from botorch.models.fully_bayesian import SaasFullyBayesianSingleTaskGP
-        >>> from botorch.models.fully_bayesian import fit_fully_bayesian_model_nuts
+        >>> from botorch.fit import fit_gpytorch_mll
+        >>> from botorch.models.map_saas import EnsembleMapSaasSingleTaskGP
+        >>> from gpytorch.mlls import ExactMarginalLogLikelihood
         >>>
         >>> train_X = torch.rand(20, 2, dtype=torch.float64)
         >>> train_Y = torch.sin(train_X).sum(dim=-1, keepdim=True)
-        >>> model = SaasFullyBayesianSingleTaskGP(train_X, train_Y)
-        >>> fit_fully_bayesian_model_nuts(model, warmup_steps=64, num_samples=32)
+        >>> model = EnsembleMapSaasSingleTaskGP(train_X, train_Y, num_taus=4)
+        >>> mll = ExactMarginalLogLikelihood(model.likelihood, model)
+        >>> _ = fit_gpytorch_mll(mll)
         >>> loo_results = ensemble_loo_cv(model)
         >>> loo_results.posterior.mean.shape  # Per-member means
-        torch.Size([20, 32, 1, 1])
+        torch.Size([20, 4, 1, 1])
         >>> loo_results.posterior.mixture_mean.shape  # Aggregated mixture mean
         torch.Size([20, 1, 1])
     """

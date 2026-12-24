@@ -5,10 +5,9 @@
 # LICENSE file in the root directory of this source tree.
 
 r"""
-This module defines the botorch model for PFNs (``PFNModel``) and it
-provides handy helpers to download pretrained, public PFNs
-with ``download_model`` and model paths with ``ModelPaths``.
-For the latter to work ``pfns4bo`` must be installed.
+This module wraps a preloaded PFN in a BoTorch model (``PFNModel``).
+Loading a PFNs training checkpoint additionally requires ``botorch[pfns]``.
+The legacy pretrained ``ModelPaths`` downloads require ``pfns4bo`` separately.
 """
 
 from __future__ import annotations
@@ -31,7 +30,6 @@ from botorch_community.posteriors.riemann import (
     MultivariateRiemannPosterior,
 )
 from gpytorch.likelihoods.gaussian_likelihood import FixedNoiseGaussianLikelihood
-from pfns.train import MainConfig  # @manual=//pytorch/PFNs:PFNs
 from torch import Tensor
 from torch.nn import Module
 
@@ -138,8 +136,15 @@ class PFNModel(Model):
             )
 
         if load_training_checkpoint:
-            # the model is not an actual model, but a training checkpoint
-            # make a model out of it
+            # The training config is only needed to reconstruct this checkpoint format.
+            try:
+                from pfns.train import MainConfig  # @manual=//pytorch/PFNs:PFNs
+            except ModuleNotFoundError as exc:
+                if exc.name != "pfns":
+                    raise
+                raise ImportError(
+                    'PFN training checkpoints require `pip install "botorch[pfns]"`.'
+                ) from exc
             checkpoint = model
             config = MainConfig.from_dict(checkpoint["config"])
             model = config.model.create_model()

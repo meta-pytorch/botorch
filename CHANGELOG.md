@@ -2,6 +2,79 @@
 
 The release log for BoTorch.
 
+## [0.19.0] -- Dec 23, 2026
+
+#### Compatibility
+* Update the `botorch[fully_bayesian]` extra to require NumPyro>=0.22.0 and
+  JAX/jaxlib>=0.7.0, with no upper bound on JAX or jaxlib. The extra is now
+  installable on CPython 3.15; JAX and NumPyro remain optional (#3599).
+* Require `linear_operator>=0.6.2` (#3600).
+
+#### New Features
+* Add empirical Gaussian process models for learning from historical curves:
+  `EmpiricalOneDimensionalGP`, `MultiOutputEmpiricalOneDimensionalGP`,
+  `MultiTaskEmpiricalOneDimensionalGP`, and `EMEmpiricalGaussianProcess`, plus
+  a tutorial (#3322, #3327, #3331, #3343, #3344).
+* Add `VariationalTopChoiceGP` for preference learning from best-of-k choices
+  (#3564).
+* Allow Monte Carlo acquisition functions and their input constructors to use
+  outcome constraints that return feasibility probabilities (#3574).
+* Add batched SLSQP for constrained acquisition optimization, including mixed
+  optimization when the constraints involve only continuous features (#3584).
+
+#### Bug Fixes
+* Fix fused `qLogEHVI` / `qLogNEHVI` kernel crashes for `q > 16` and handle empty
+  box decompositions in `qLogEHVI` (#3329, #3337).
+* Avoid applying fixed features twice in nonlinear constraints, and allow SLSQP
+  to start from infeasible initial conditions (#3333, #3372).
+* Fix Gumbel max-value sampling with multiple posterior batch dimensions (#3353).
+* Fix the `OrthogonalAdditiveKernel` normalizer cache and make its unit-cube
+  check optional (#3363, #3364).
+* Fix batched sampling in `TruncatedMultivariateNormal` (#3370).
+* Fix feature ordering in `OneHotToNumeric` and `NumericToCategoricalEncoding`
+  (#3376).
+* Fix pending-point handling in `qLogNEI`, `qNEHVI`, and `qLogNEHVI` when points
+  are added, replaced, or cleared (#3378, #3379).
+* Remap outcome transform indices after subsetting model outputs (#3380).
+* Check ranges across data points in `check_min_max_scaling(strict=True)` (#3381).
+* Fix indexing of hypervolume knowledge-gradient fantasy points (#3537).
+* Keep `StratifiedStandardize` finite for tasks missing from an individual batch
+  (#3548).
+* Preserve delta-method variance when applying and reversing the `Log` outcome
+  transform (#3552).
+* Fix `MultiOutputPosteriorMean` to average over ensemble members, rather than
+  objectives (#3556).
+* Exclude points with NaN outcomes from the Pareto front (#3566).
+* Normalize outcome feasibility over all batch dimensions (#3583).
+* Preserve `fixed_features` positions in nonlinear constraints regardless of
+  dictionary order (#3604).
+
+#### Other Changes
+* Extend feasibility projection in `optimize_acqf` to nonlinear inequality
+  constraints (#3316).
+* Add a `mean_module` argument to `SingleTaskMultiFidelityGP` and add integrated
+  white-noise kernels (#3326, #3330).
+* Compute `CategoricalKernel` diagonals without building the full pairwise
+  matrix (#3342).
+* Speed up exact hypervolume computation and fix incorrect results in four or
+  more objectives when points share coordinate values (#3534).
+* Speed up `qNEHVI` and `qLogNEHVI` for three or more objectives by batching
+  posterior-sample box decompositions (#3598).
+
+#### Deprecations and Removals
+* Remove the deprecated TorchScript-specific posterior path from
+  `BatchedMultiOutputGPyTorchModel` (#3553).
+* Deprecate 2-D `batch_initial_conditions` in `optimize_acqf`. Pass an explicit
+  restart dimension, e.g., `X.unsqueeze(0)` for a single `(q, d)` starting batch.
+  For raw-sample initialization, omit `batch_initial_conditions` (#3603).
+
+#### Changes to botorch_community & community notebooks
+* Add Alpha Entropy Search (AES) and a tutorial comparing it with standard
+  baselines (#3338).
+* Make PFN training-checkpoint support opt-in via `botorch[pfns]`. Passing a
+  preloaded model to `PFNModel` does not require the extra (#3601).
+
+
 ## [0.18.1] -- Jun 8, 2026
 
 * Make JAX/jaxlib/NumPyro optional dependencies, only required for fitting

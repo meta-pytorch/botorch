@@ -45,15 +45,16 @@ class SinAcqusitionFunction(MockAcquisitionFunction):
 
 class TestMock(BotorchTestCase):
     def test_mock_optimize_context_manager(self) -> None:
-        with self.subTest("gen_candidates_scipy"):
-            with mock_optimize_context_manager():
-                cand, value = gen_candidates_scipy(
-                    initial_conditions=torch.tensor([[0.0]]),
+        for method, value_limit in (("L-BFGS-B", 0.99), ("SLSQP", 0.999)):
+            with self.subTest(method=method), mock_optimize_context_manager():
+                _, value = gen_candidates_scipy(
+                    initial_conditions=torch.zeros(1, 1, 1, dtype=torch.double),
                     acquisition_function=SinAcqusitionFunction(),
+                    options={"method": method},
+                    use_parallel_mode=True,
                 )
-            # When not using ``mock_optimize``, the value is 1.0. With it, the value is
-            # around 0.9875
-            self.assertLess(value.item(), 0.99)
+                # Both solvers reach 1.0 with their default iteration budget.
+                self.assertLess(value.item(), value_limit)
 
         with self.subTest("scipy_minimize"):
             x = torch.tensor([0.0])
@@ -72,7 +73,7 @@ class TestMock(BotorchTestCase):
                     bounds=torch.tensor([[-2.0], [2.0]]),
                     q=1,
                     num_restarts=32,
-                    batch_initial_conditions=torch.tensor([[0.0]]),
+                    batch_initial_conditions=torch.tensor([[[0.0]]]),
                 )
             self.assertLess(value.item(), 0.99)
 
