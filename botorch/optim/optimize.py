@@ -216,9 +216,8 @@ def _optimize_acqf_all_features_fixed(
     )
     X = X.expand(q, *X.shape)
     if post_processing_func is not None:
-        X = post_processing_func(X)
-    if not ((X >= bounds[0]) & (X <= bounds[1])).all():
-        raise CandidateGenerationError("The fixed candidate is outside the bounds.")
+        # Post-processing functions operate on ``num_restarts x q x d`` tensors.
+        X = post_processing_func(X.unsqueeze(0)).squeeze(0)
     if not evaluate_feasibility(
         X=X.unsqueeze(0),
         inequality_constraints=inequality_constraints,

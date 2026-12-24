@@ -198,19 +198,17 @@ class TestOptimizeAcqf(BotorchTestCase):
                             return_acq_values=return_values,
                             **constraint,
                         )
-        for fixed in (-0.1, 1.1, float("nan")):
-            with (
-                self.subTest(fixed=fixed),
-                self.assertRaisesRegex(CandidateGenerationError, "bounds"),
-            ):
-                optimize_acqf(
-                    MockAcquisitionFunction(),
-                    bounds,
-                    q=1,
-                    num_restarts=1,
-                    raw_samples=4,
-                    fixed_features={0: fixed},
-                )
+        # Fixed features are not checked against the bounds, as for partially
+        # fixed candidates.
+        candidates, _ = optimize_acqf(
+            MockAcquisitionFunction(),
+            bounds,
+            q=1,
+            num_restarts=1,
+            raw_samples=4,
+            fixed_features={0: 1.5},
+        )
+        self.assertAllClose(candidates, torch.tensor([[1.5]], device=self.device))
         candidates, values = optimize_acqf(
             MockAcquisitionFunction(),
             bounds,
@@ -226,7 +224,9 @@ class TestOptimizeAcqf(BotorchTestCase):
 
     def test_all_fixed_postprocessing_checked(self) -> None:
         bounds = torch.tensor([[0.0], [1.0]], device=self.device)
-        with self.assertRaisesRegex(CandidateGenerationError, "bounds"):
+        index = torch.tensor([0], device=self.device)
+        coefficient = torch.tensor([-1.0], device=self.device)
+        with self.assertRaisesRegex(CandidateGenerationError, "constraints"):
             optimize_acqf(
                 MockAcquisitionFunction(),
                 bounds,
@@ -234,6 +234,7 @@ class TestOptimizeAcqf(BotorchTestCase):
                 num_restarts=1,
                 raw_samples=4,
                 fixed_features={0: 0.5},
+                inequality_constraints=[(index, coefficient, -1.0)],
                 post_processing_func=lambda X: X + 1,
             )
         candidates, value = optimize_acqf(
@@ -243,7 +244,8 @@ class TestOptimizeAcqf(BotorchTestCase):
             num_restarts=1,
             raw_samples=4,
             fixed_features={0: 0.4},
-            post_processing_func=lambda X: X + 0.1,
+            # requires a ``num_restarts x q x d``-dim input
+            post_processing_func=lambda X: X[:, :, [0]] + 0.1,
         )
         self.assertAllClose(candidates, torch.tensor([[0.5]], device=self.device))
         self.assertAllClose(value, torch.tensor(0.5, device=self.device))
