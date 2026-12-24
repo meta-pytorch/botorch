@@ -15,6 +15,7 @@ import math
 import warnings
 from collections.abc import Callable
 from functools import reduce
+from itertools import product
 from random import randint
 from unittest import mock
 from unittest.mock import MagicMock
@@ -63,6 +64,7 @@ from botorch.acquisition.logei import (
     TAU_RELU,
 )
 from botorch.acquisition.max_value_entropy_search import (
+    qLowerBoundMaxValueEntropy,
     qMaxValueEntropy,
     qMultiFidelityMaxValueEntropy,
 )
@@ -83,9 +85,15 @@ from botorch.acquisition.multi_objective.hypervolume_knowledge_gradient import (
     qHypervolumeKnowledgeGradient,
     qMultiFidelityHypervolumeKnowledgeGradient,
 )
+from botorch.acquisition.multi_objective.joint_entropy_search import (
+    qLowerBoundMultiObjectiveJointEntropySearch,
+)
 from botorch.acquisition.multi_objective.logei import (
     qLogExpectedHypervolumeImprovement,
     qLogNoisyExpectedHypervolumeImprovement,
+)
+from botorch.acquisition.multi_objective.max_value_entropy_search import (
+    qLowerBoundMultiObjectiveMaxValueEntropySearch,
 )
 from botorch.acquisition.multi_objective.multi_output_risk_measures import (
     MultiOutputExpectation,
@@ -95,6 +103,9 @@ from botorch.acquisition.multi_objective.objective import (
     WeightedMCMultiOutputObjective,
 )
 from botorch.acquisition.multi_objective.parego import qLogNParEGO
+from botorch.acquisition.multi_objective.predictive_entropy_search import (
+    qMultiObjectivePredictiveEntropySearch,
+)
 from botorch.acquisition.multi_objective.utils import get_default_partitioning_alpha
 from botorch.acquisition.objective import (
     ConstrainedMCObjective,
@@ -103,6 +114,7 @@ from botorch.acquisition.objective import (
     LinearMCObjective,
     ScalarizedPosteriorTransform,
 )
+from botorch.acquisition.predictive_entropy_search import qPredictiveEntropySearch
 from botorch.acquisition.preference import (
     AnalyticExpectedUtilityOfBestOption,
     qExpectedUtilityOfBestOption,
@@ -1855,6 +1867,10 @@ class TestKGandESAcquisitionFunctionInputConstructors(InputConstructorBaseTestCa
         acqf = qMaxValueEntropy(**kwargs)
         self.assertIs(acqf.model, model)
 
+        self.assertIs(get_acqf_input_constructor(qLowerBoundMaxValueEntropy), func)
+        acqf = qLowerBoundMaxValueEntropy(**kwargs)
+        self.assertIs(acqf.model, model)
+
     def test_construct_inputs_mf_base(self) -> None:
         target_fidelities = {0: 0.123}
         fidelity_weights = {0: 0.456}
@@ -2015,6 +2031,120 @@ class TestKGandESAcquisitionFunctionInputConstructors(InputConstructorBaseTestCa
         self.assertEqual(len(kwargs["optimal_outputs"].shape), 2)
         qJointEntropySearch(**kwargs)
 
+    def test_construct_inputs_pes(self) -> None:
+        func = get_acqf_input_constructor(qPredictiveEntropySearch)
+        # The outcome is maximized at x=1 and minimized at x=0.
+        X = torch.linspace(0, 1, 6, dtype=torch.double).unsqueeze(-1)
+        model = SingleTaskGP(X, X, train_Yvar=torch.full_like(X, 1e-6))
+        X_pending = torch.rand(1, 1, dtype=torch.double)
+        for weight, maximize in ((None, True), (2.0, True), (-2.0, False)):
+            posterior_transform = (
+                None
+                if weight is None
+                else ScalarizedPosteriorTransform(
+                    torch.tensor([weight], dtype=torch.double)
+                )
+            )
+            kwargs = func(
+                model=model,
+                bounds=[(0.0, 1.0)],
+                num_optima=3,
+                posterior_transform=posterior_transform,
+                X_pending=X_pending,
+            )
+            self.assertEqual(kwargs["maximize"], maximize)
+            self.assertIs(kwargs["X_pending"], X_pending)
+            self.assertEqual(kwargs["optimal_inputs"].shape, torch.Size([3, 1]))
+            self.assertAllClose(
+                kwargs["optimal_inputs"],
+                torch.full((3, 1), float(maximize), dtype=torch.double),
+                atol=0.2,
+            )
+            acqf = qPredictiveEntropySearch(**kwargs)
+            self.assertEqual(acqf(X[:2].unsqueeze(-2)).shape, torch.Size([2]))
+
+        for weights in (torch.zeros(1), torch.ones(2)):
+            with self.assertRaisesRegex(UnsupportedError, "single, nonzero weight"):
+                func(
+                    model=model,
+                    bounds=[(0.0, 1.0)],
+                    posterior_transform=ScalarizedPosteriorTransform(weights),
+                )
+        with self.assertRaisesRegex(UnsupportedError, "Outcome constraints"):
+            func(model=model, bounds=[(0.0, 1.0)], constraints=[lambda Y: Y[..., 0]])
+
+    def test_construct_inputs_multi_objective_entropy_search(self) -> None:
+        # The Pareto set of the maximization problem is given by 0.25 <= x <= 0.75.
+        # If the outcomes are negated, this is the set of the minimization problem.
+        X = torch.linspace(0, 1, 9, dtype=torch.double).unsqueeze(-1)
+        Y = torch.cat([-((X - 0.25) ** 2), -((X - 0.75) ** 2)], dim=-1)
+        dataset = SupervisedDataset(
+            X, Y, feature_names=["X1"], outcome_names=["Y1", "Y2"]
+        )
+        ones = torch.ones(2, dtype=torch.double)
+        problems = (
+            (Y, None, True),
+            (Y, IdentityMCMultiOutputObjective(), True),
+            (-Y, WeightedMCMultiOutputObjective(-2 * ones), False),
+        )
+        common_kwargs = {
+            "training_data": dataset,
+            "bounds": [(0.0, 1.0)],
+            "num_pareto_samples": 2,
+            "num_pareto_points": 3,
+            "optimizer_kwargs": {"pop_size": 128},
+        }
+        X_pending = torch.rand(1, 1, dtype=torch.double)
+        acqf_classes = (
+            qMultiObjectivePredictiveEntropySearch,
+            qLowerBoundMultiObjectiveMaxValueEntropySearch,
+            qLowerBoundMultiObjectiveJointEntropySearch,
+        )
+        for acqf_cls, (train_Y, objective, maximize) in product(acqf_classes, problems):
+            with self.subTest(acqf_cls=acqf_cls, objective=objective):
+                model = SingleTaskGP(X, train_Y)
+                model.likelihood.noise = 1e-4
+                func = get_acqf_input_constructor(acqf_cls)
+                kwargs = func(
+                    model=model,
+                    objective=objective,
+                    X_pending=X_pending,
+                    **common_kwargs,
+                )
+                self.assertIs(kwargs["X_pending"], X_pending)
+                if "pareto_sets" in kwargs:
+                    pareto_sets = kwargs["pareto_sets"]
+                    self.assertEqual(pareto_sets.shape, torch.Size([2, 3, 1]))
+                    self.assertGreater(pareto_sets.min().item(), 0.1)
+                    self.assertLess(pareto_sets.max().item(), 0.9)
+                if "maximize" in kwargs:
+                    self.assertEqual(kwargs["maximize"], maximize)
+                if "hypercell_bounds" in kwargs:
+                    # The dominated space is unbounded in the direction that is worse.
+                    lower, upper = kwargs["hypercell_bounds"].unbind(dim=1)
+                    self.assertEqual(lower.min().item() < -1e9, maximize)
+                    self.assertEqual(upper.max().item() > 1e9, not maximize)
+                acqf = acqf_cls(**kwargs)
+                self.assertEqual(acqf(X[:2].unsqueeze(-2)).shape, torch.Size([2]))
+
+        model = SingleTaskGP(X, Y)
+        for acqf_cls in acqf_classes:
+            func = get_acqf_input_constructor(acqf_cls)
+            for objective in (
+                WeightedMCMultiOutputObjective(torch.tensor([1.0, -1.0])),
+                WeightedMCMultiOutputObjective(torch.tensor([1.0, 0.0])),
+                IdentityMCMultiOutputObjective(outcomes=[0, 1]),
+                MultiOutputExpectation(n_w=2),
+            ):
+                with self.assertRaisesRegex(UnsupportedError, "same sign"):
+                    func(model=model, objective=objective, **common_kwargs)
+            with self.assertRaisesRegex(UnsupportedError, "Outcome constraints"):
+                func(
+                    model=model,
+                    constraints_tuple=(torch.ones(1, 2), torch.ones(1, 1)),
+                    **common_kwargs,
+                )
+
     def test_construct_inputs_bald(self) -> None:
         func = get_acqf_input_constructor(qBayesianActiveLearningByDisagreement)
         num_samples = 3
@@ -2145,7 +2275,7 @@ class TestInstantiationFromInputConstructor(InputConstructorBaseTestCase):
         bounds = torch.ones((1, 2))
         kg_model = SingleTaskGP(train_X=torch.rand((3, 1)), train_Y=torch.rand((3, 1)))
         self.cases["Look-ahead"] = (
-            [qMaxValueEntropy, qKnowledgeGradient],
+            [qMaxValueEntropy, qLowerBoundMaxValueEntropy, qKnowledgeGradient],
             {
                 "model": kg_model,
                 "training_data": self.blockX_blockY,
@@ -2242,6 +2372,33 @@ class TestInstantiationFromInputConstructor(InputConstructorBaseTestCase):
                 "model": SingleTaskGP(self.blockX_blockY[0].X, self.blockX_blockY[0].Y),
                 "bounds": self.bounds,
                 **constraints_tuple_dict,
+            },
+        )
+        self.cases["qPES"] = (
+            [qPredictiveEntropySearch],
+            {
+                "model": SingleTaskGP(self.blockX_blockY[0].X, self.blockX_blockY[0].Y),
+                "bounds": self.bounds,
+                "num_optima": 2,
+            },
+        )
+        X = torch.rand(5, 2, dtype=torch.double)
+        Y = torch.stack([X[:, 0], -X[:, 0]], dim=-1)
+        self.cases["multi-objective entropy search"] = (
+            [
+                qMultiObjectivePredictiveEntropySearch,
+                qLowerBoundMultiObjectiveMaxValueEntropySearch,
+                qLowerBoundMultiObjectiveJointEntropySearch,
+            ],
+            {
+                "model": SingleTaskGP(X, Y),
+                "training_data": SupervisedDataset(
+                    X, Y, feature_names=["X1", "X2"], outcome_names=["Y1", "Y2"]
+                ),
+                "bounds": self.bounds,
+                "num_pareto_samples": 2,
+                "num_pareto_points": 2,
+                "optimizer_kwargs": {"pop_size": 64},
             },
         )
         self.cases["qSimpleRegret"] = (
