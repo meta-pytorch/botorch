@@ -54,10 +54,9 @@ Optimization simply use Ax.
 
 **Installation Requirements**
 - Python >= 3.11
-- PyTorch >= 2.0.1
-- gpytorch >= 1.14
+- PyTorch >= 2.4
+- gpytorch >= 1.15.2
 - linear_operator >= 0.6.2
-- pyro-ppl >= 1.8.4
 - scipy
 - multiple-dispatch
 
