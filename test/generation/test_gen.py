@@ -23,7 +23,6 @@ from botorch.generation.gen import (
     gen_candidates_scipy,
     gen_candidates_torch,
     get_best_candidates,
-    get_reasons_against_fast_path,
 )
 from botorch.models import SingleTaskGP
 from botorch.optim.batched_lbfgs_b import fmin_l_bfgs_b_batched
@@ -580,9 +579,6 @@ class TestGenCandidates(TestBaseCandidateGeneration):
         def acqf(X):
             return -(X - 0.3).pow(2).sum(dim=(-1, -2))
 
-        fast_path_available = not get_reasons_against_fast_path(
-            method="L-BFGS-B", with_grad=True, minimize_options={}, timeout_sec=None
-        )
         ics = torch.rand(2, 1, 3, **tkwargs)
         for options, use_fast_path in (
             ({"ftol": 1e-6}, True),
@@ -610,7 +606,6 @@ class TestGenCandidates(TestBaseCandidateGeneration):
                     upper_bounds=1.0,
                     options=options,
                 )
-            use_fast_path = use_fast_path and fast_path_available
             self.assertEqual(mock_fast.called, use_fast_path)
             self.assertEqual(mock_slow.called, not use_fast_path)
             self.assertAllClose(candidates, torch.full_like(ics, 0.3), atol=1e-4)
