@@ -2614,6 +2614,15 @@ class TestInputPerturbation(BotorchTestCase):
 
 
 class TestHierarchicalGateTransform(BotorchTestCase):
+    def test_descendants_of_inactive_feature_are_inactive(self) -> None:
+        # The neutral value of the child exceeds the threshold of the grandchild.
+        tf = HierarchicalGateTransform(
+            d=3, gates={1: 0, 2: 1}, neutral_values={1: 1.0, 2: 0.0}, thresholds=0.2
+        )
+        X = torch.tensor([[0.0, 0.3, 0.7], [0.0, 0.9, 0.1]], device=self.device)
+        expected = torch.tensor([0.0, 1.0, 0.0], device=self.device).expand(2, 3)
+        self.assertAllClose(tf(X), expected)
+
     def test_single_and_cascading_gates(self):
         for dtype in (torch.float, torch.double):
             tkwargs = {"device": self.device, "dtype": dtype}

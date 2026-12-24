@@ -2297,6 +2297,9 @@ class HierarchicalGateTransform(InputTransform, GPyTorchModule):
             )
 
         cols = [X[..., j] for j in range(self.d)]
+        # Gate each child by the weight of its parent, too, such that all
+        # descendants of an inactive feature are inactive.
+        weights: dict[int, Tensor] = {}
         for child_idx, parent_idx, tau, c0, kappa in self._ordered_gates:
             u_parent = cols[parent_idx].clamp(0.0, 1.0)
             u_child = cols[child_idx]
@@ -2310,6 +2313,9 @@ class HierarchicalGateTransform(InputTransform, GPyTorchModule):
             else:
                 denom = max(1.0 - tau, 1e-12)
                 weight = ((u_parent - tau) / denom).clamp(0.0, 1.0)
+            if parent_idx in weights:
+                weight = weight * weights[parent_idx]
+            weights[child_idx] = weight
             cols[child_idx] = c0 + weight * (u_child - c0)
         return torch.stack(cols, dim=-1)
 

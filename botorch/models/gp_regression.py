@@ -244,7 +244,11 @@ class SingleTaskGP(BatchedMultiOutputGPyTorchModel, ExactGP, FantasizeMixin):
                                 )
                         for b_name, buf in submod.named_buffers(recurse=False):
                             full_b_name = f"{prefix}.{b_name}"
-                            if full_b_name == "likelihood.noise_covar.noise":
+                            # `active_dims` indexes input features and is not batched.
+                            if (
+                                b_name == "active_dims"
+                                or full_b_name == "likelihood.noise_covar.noise"
+                            ):
                                 continue
                             if buf.ndim >= aug_len and buf.shape[:aug_len] == aug_batch:
                                 subset_dict[full_b_name] = -(buf.ndim - aug_len + 1)

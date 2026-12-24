@@ -445,6 +445,21 @@ class TestGPRegressionBase(BotorchTestCase):
 class TestSingleTaskGP(TestGPRegressionBase):
     model_class = SingleTaskGP
 
+    def test_subset_output_custom_kernel_active_dims(self) -> None:
+        # The number of active dimensions equals the number of outputs.
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        covar_module = RBFKernel(batch_shape=torch.Size([2]), active_dims=[0, 2])
+        covar_module.lengthscale = torch.tensor([[[0.3]], [[1.0]]])
+        model = SingleTaskGP(
+            torch.rand(8, 3, **tkwargs),
+            torch.rand(8, 2, **tkwargs),
+            covar_module=covar_module.to(**tkwargs),
+        )
+        X = torch.rand(3, 3, **tkwargs)
+        subset = model.subset_output([1])
+        self.assertEqual(subset.covar_module.active_dims.tolist(), [0, 2])
+        self.assertAllClose(subset.posterior(X).mean, model.posterior(X).mean[:, 1:])
+
     def test_subset_model_custom_covar_module(self):
         from botorch.models.utils.gpytorch_modules import (
             get_covar_module_with_dim_scaled_prior,
