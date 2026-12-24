@@ -4,6 +4,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+import copy
 import itertools
 import random
 import warnings
@@ -39,6 +40,45 @@ from torch import Tensor
 
 
 class TestPairwiseGP(BotorchTestCase):
+    def test_self_comparisons_preserve_the_prior(self):
+        devices = [torch.device("cpu")]
+        if torch.cuda.is_available():
+            devices.append(torch.device("cuda"))
+        for device, likelihood_cls, consolidate in itertools.product(
+            devices, (PairwiseProbitLikelihood, PairwiseLogitLikelihood), (False, True)
+        ):
+            with self.subTest(
+                device=device, likelihood=likelihood_cls, consolidate=consolidate
+            ):
+                X = torch.tensor(
+                    [[0.2], [0.2 if consolidate else 0.6]],
+                    dtype=self.dtype,
+                    device=device,
+                )
+                comparisons = torch.tensor(
+                    [[0, 1 if consolidate else 0]], device=device
+                )
+                model = PairwiseGP(X, comparisons, likelihood=likelihood_cls())
+                self.assertEqual(model.n, 1 if consolidate else 2)
+                self.assertAllClose(model.D, torch.zeros_like(model.D))
+                self.assertAllClose(model.utility, torch.zeros_like(model.utility))
+                self.assertAllClose(
+                    model.likelihood_hess, torch.zeros_like(model.likelihood_hess)
+                )
+                prior = PairwiseGP(
+                    None,
+                    None,
+                    covar_module=copy.deepcopy(model.covar_module),
+                    likelihood=likelihood_cls(),
+                ).to(X)
+                query = X.new_tensor([[0.35], [0.75]])
+                posterior, expected = model.posterior(query), prior.posterior(query)
+                self.assertAllClose(posterior.mean, expected.mean)
+                self.assertAllClose(
+                    posterior.distribution.covariance_matrix,
+                    expected.distribution.covariance_matrix,
+                )
+
     def setUp(self, suppress_input_warnings: bool = True) -> None:
         super().setUp(suppress_input_warnings)
         # single-precision tests are carried out by TestPairwiseGP_float32
@@ -291,6 +331,42 @@ class TestPairwiseGP(BotorchTestCase):
                 self.assertEqual(pred_shape, train_X.shape[:-1])
             # Pass the original comparisons through mll should work
             mll(pred, dup_comp)
+
+    def test_consolidation_of_compared_duplicates(self) -> None:
+        # A comparison between two near-duplicate datapoints compares an item
+        # with itself after consolidation and should not affect the model.
+        tkwargs = {"device": self.device, "dtype": self.dtype}
+        X = torch.tensor(
+            [[0.1, 0.2], [0.5, 0.9], [0.10001, 0.2], [0.7, 0.4]], **tkwargs
+        )
+        comps = torch.tensor([[0, 1], [2, 0], [3, 1]], device=self.device)
+        # the same data without the duplicate and its comparison
+        ref_X = X[[0, 1, 3]]
+        ref_comps = torch.tensor([[0, 1], [2, 1]], device=self.device)
+        test_X = torch.rand(4, 2, **tkwargs)
+        for likelihood_cls in (PairwiseLogitLikelihood, PairwiseProbitLikelihood):
+            model = PairwiseGP(X, comps, likelihood=likelihood_cls())
+            ref_model = PairwiseGP(ref_X, ref_comps, likelihood=likelihood_cls())
+            self.assertIs(model.unconsolidated_comparisons, comps)
+            self.assertTrue(torch.equal(model.D[[0, 2]], ref_model.D))
+            self.assertTrue(torch.equal(model.D[1], torch.zeros_like(model.D[1])))
+            self.assertAllClose(model.utility, ref_model.utility, atol=1e-4)
+            post = model.posterior(test_X)
+            ref_post = ref_model.posterior(test_X)
+            self.assertAllClose(post.mean, ref_post.mean, atol=1e-4)
+            self.assertAllClose(post.variance, ref_post.variance, atol=1e-4)
+            # training with the unconsolidated comparisons
+            model.train()
+            mll = PairwiseLaplaceMarginalLogLikelihood(model.likelihood, model)
+            self.assertTrue(mll(model(X), comps).isfinite())
+
+            # a model with only self-comparisons is a prior model
+            model = PairwiseGP(X[:3], comps[1:2], likelihood=likelihood_cls())
+            self.assertTrue(torch.equal(model.D, torch.zeros_like(model.D)))
+            prior_post = PairwiseGP(None, None).to(**tkwargs).posterior(test_X)
+            post = model.posterior(test_X)
+            self.assertAllClose(post.mean, prior_post.mean)
+            self.assertAllClose(post.variance, prior_post.variance)
 
     def test_condition_on_observations(self) -> None:
         for batch_shape, likelihood_cls in itertools.product(
