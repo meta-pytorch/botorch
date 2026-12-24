@@ -338,7 +338,9 @@ class LinearInterpolation1D(Module):
             self._assume_sorted = True
 
     def _update_snapshots(self, knots: Tensor, values: Tensor) -> None:
-        self._x, self._y = knots.detach().clone(), values.detach().clone()
+        # Inference tensors cannot be updated in-place by ``load_state_dict``.
+        with torch.inference_mode(False):
+            self._x, self._y = knots.detach().clone(), values.detach().clone()
         self._record_versions()
 
     def _save_to_state_dict(self, *args: Any, **kwargs: Any) -> None:

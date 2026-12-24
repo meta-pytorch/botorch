@@ -43,6 +43,15 @@ from torch import Tensor
 
 
 class TestUtils(BotorchTestCase):
+    def test_load_state_dict_after_inference_mode(self) -> None:
+        x = torch.tensor([1.0, 0.0, 0.4], device=self.device)
+        interpolation = LinearInterpolation1D(x, torch.rand(2, 3, device=self.device))
+        state_dict = {k: v.clone() for k, v in interpolation.state_dict().items()}
+        with torch.inference_mode():
+            expected = interpolation(x)
+        interpolation.load_state_dict(state_dict)
+        self.assertAllClose(interpolation(x), expected)
+
     def test_compute_orthogonal_basis(self) -> None:
         # Test that the orthogonal basis produces the same Gram matrix as original
         torch.manual_seed(42)  # Fix seed for reproducibility
