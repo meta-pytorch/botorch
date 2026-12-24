@@ -28,6 +28,7 @@ Contributor: M-Colley
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import torch
 from botorch.exceptions import UnsupportedError
@@ -43,6 +44,7 @@ def select_discrete_eubo_pair(
     candidates: Tensor,
     compared_pairs: Tensor | None = None,
     sigma_jitter: float = 1e-8,
+    **posterior_kwargs: Any,
 ) -> tuple[Tensor, Tensor, Tensor]:
     r"""Select the optimal candidate pair ``(i*, j*)`` from a discrete pool via EUBO.
 
@@ -57,6 +59,8 @@ def select_discrete_eubo_pair(
         compared_pairs: Optional ``m x 2`` integer tensor of already-queried index
             pairs ``[i, j]`` to exclude (symmetrically) from selection.
         sigma_jitter: Minimum variance floor on ``Var(u_i - u_j)`` for stability.
+        posterior_kwargs: Passed to ``pref_model.posterior``, e.g.
+            ``explicit_objectives_X`` for a ``DualPairwiseGP`` with explicit objectives.
 
     Returns:
         A 3-tuple ``(best_pair, best_eubo, eubo_matrix)`` where:
@@ -72,7 +76,7 @@ def select_discrete_eubo_pair(
 
     n = candidates.shape[0]
     with torch.no_grad():
-        posterior = pref_model.posterior(candidates)
+        posterior = pref_model.posterior(candidates, **posterior_kwargs)
         mean = posterior.mean.squeeze(-1)  # (n,)
         cov = posterior.covariance_matrix  # (n, n)
         diag_var = torch.diagonal(cov, dim1=-2, dim2=-1)

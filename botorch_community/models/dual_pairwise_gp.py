@@ -38,10 +38,7 @@ from botorch.exceptions import UnsupportedError
 from botorch.models.model import Model
 from botorch.posteriors.gpytorch import GPyTorchPosterior
 from botorch.posteriors.posterior import Posterior
-from botorch.utils.probability.utils import (
-    log_ndtr,
-    standard_normal_log_hazard,
-)
+from botorch.utils.probability.utils import log_ndtr, standard_normal_log_hazard
 from gpytorch.distributions.multivariate_normal import MultivariateNormal
 from gpytorch.kernels.matern_kernel import MaternKernel
 from gpytorch.kernels.scale_kernel import ScaleKernel
@@ -160,14 +157,16 @@ class DualPairwiseGP(Model):
             covar_module.initialize(outputscale=1.5)
         self.covar_module = covar_module.to(**tkwargs)
 
-        self.register_buffer("_incidence_M", None)
-        self.register_buffer("_row_offsets", None)
-        self.register_buffer("_is_tie_row", None)
-        self.register_buffer("_alpha", None)
-        self.register_buffer("_sqrt_w", None)
-        self.register_buffer("_lb_chol", None)
-        self.register_buffer("_prior_mean_train", None)
-        self.register_buffer("_k_train", None)
+        # The preference data and the Laplace approximation, like the training data of
+        # other models, are not part of the state dict.
+        self.register_buffer("_incidence_M", None, persistent=False)
+        self.register_buffer("_row_offsets", None, persistent=False)
+        self.register_buffer("_is_tie_row", None, persistent=False)
+        self.register_buffer("_alpha", None, persistent=False)
+        self.register_buffer("_sqrt_w", None, persistent=False)
+        self.register_buffer("_lb_chol", None, persistent=False)
+        self.register_buffer("_prior_mean_train", None, persistent=False)
+        self.register_buffer("_k_train", None, persistent=False)
 
         self.set_preferences(
             comparisons=comparisons,
@@ -190,7 +189,8 @@ class DualPairwiseGP(Model):
         r"""Posterior MAP estimate of linear weights on ``explicit_objectives``."""
         if self.explicit_objectives is None:
             return None
-        if self._alpha is None or self._alpha.numel() == 0:
+        self._refit_if_stale()
+        if self._alpha.numel() == 0:
             return self.objective_prior_mean.clone()
         mt_alpha = self._incidence_M.transpose(-1, -2) @ self._alpha
         delta_w = self._objective_prior_var * (
@@ -337,7 +337,20 @@ class DualPairwiseGP(Model):
 
         return log_p, grad, neg_hess
 
+    def _refit_if_stale(self) -> None:
+        r"""Recompute the Laplace approximation if the state that it depends on changed,
+        e.g., by setting hyperparameters or by loading a state dict."""
+        state = self.state_dict()
+        if state.keys() != self._fitted_state.keys() or not all(
+            torch.equal(value, self._fitted_state[name].to(value))
+            for name, value in state.items()
+        ):
+            self._fit_dual_laplace()
+
     def _fit_dual_laplace(self) -> None:
+        self._fitted_state = {
+            name: value.detach().clone() for name, value in self.state_dict().items()
+        }
         with torch.no_grad():
             k_train, mu0 = self._compute_train_kernel_and_prior()
             self._k_train = k_train
@@ -448,9 +461,9 @@ class DualPairwiseGP(Model):
             posterior_transform: Optional ``PosteriorTransform``.
             explicit_objectives_X: Optional ``(batch_shape x) q x k`` explicit
                 objective values corresponding to ``X`` when ``explicit_objectives``
-                was supplied at initialization. If ``X`` equals ``self.datapoints``
-                and ``explicit_objectives_X`` is ``None``, ``self.explicit_objectives``
-                is reused automatically.
+                was supplied at initialization. Required unless ``X`` equals
+                ``self.datapoints``, in which case ``self.explicit_objectives`` is
+                reused.
 
         Returns:
             A ``GPyTorchPosterior`` over the ``q`` query points.
@@ -487,9 +500,16 @@ class DualPairwiseGP(Model):
                 *X_in.shape[:-2], *self.explicit_objectives.shape
             )
 
+        if obj_in is None and self.explicit_objectives is not None:
+            raise UnsupportedError(
+                "`explicit_objectives_X` is required if `X` differs from `datapoints`, "
+                "since the model was constructed with `explicit_objectives`."
+            )
+
+        self._refit_if_stale()
         mu0_x, k_x_train, k_xx = self._cross_cov_and_prior(X_in, obj_in)
 
-        if self._alpha is None or self._alpha.numel() == 0:
+        if self._alpha.numel() == 0:
             mean = mu0_x
             cov = k_xx
         else:

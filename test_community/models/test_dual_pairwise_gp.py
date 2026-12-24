@@ -12,6 +12,38 @@ from botorch_community.models.dual_pairwise_gp import DualPairwiseGP
 
 
 class TestDualPairwiseGP(BotorchTestCase):
+    def test_refit_state_dict_and_missing_objectives(self) -> None:
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        X, objectives = torch.rand(8, 2, **tkwargs), torch.rand(8, 2, **tkwargs)
+        comparisons = torch.tensor([[0, 1], [2, 3], [4, 5]], device=self.device)
+        model = DualPairwiseGP(X, comparisons, explicit_objectives=objectives)
+        # The objectives of a subset of the datapoints are unknown to the model.
+        with self.assertRaisesRegex(UnsupportedError, "explicit_objectives_X"):
+            model.posterior(X[:4])
+        self.assertAllClose(
+            model.posterior(X[:4], explicit_objectives_X=objectives[:4]).mean,
+            model.posterior(X).mean[:4],
+        )
+        # The Laplace approximation follows changes of the hyperparameters.
+        model.covar_module.outputscale = 5.0
+        refit = DualPairwiseGP(
+            X,
+            comparisons,
+            explicit_objectives=objectives,
+            covar_module=model.covar_module,
+        )
+        expected = refit.posterior(X)
+        self.assertAllClose(model.posterior(X).mean, expected.mean)
+        self.assertAllClose(model.posterior(X).variance, expected.variance)
+        self.assertAllClose(
+            model.inferred_objective_weights, refit.inferred_objective_weights
+        )
+        # The state dict does not depend on the number of comparisons.
+        other = DualPairwiseGP(X, comparisons[:1], explicit_objectives=objectives)
+        other.load_state_dict(model.state_dict())
+        other.set_preferences(comparisons)
+        self.assertAllClose(other.posterior(X).mean, expected.mean)
+
     def test_prior_and_strict_preferences(self) -> None:
         for dtype in (torch.float32, torch.float64):
             for likelihood_type in ("probit", "logit"):
