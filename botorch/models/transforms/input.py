@@ -213,6 +213,18 @@ class BatchBroadcastedInputTransform(InputTransform, ModuleDict):
             self.transform_on_eval |= tf.transform_on_eval
             self.transform_on_fantasize |= tf.transform_on_fantasize
 
+    def _load_from_state_dict(
+        self, state_dict: dict[str, Any], prefix: str, *args: Any, **kwargs: Any
+    ) -> None:
+        # Checkpoints of older versions do not contain the transforms. Keep
+        # the current values in this case.
+        if not any(key.startswith(prefix + "transforms.") for key in state_dict):
+            for key, value in {
+                f"transforms.{k}": v for k, v in self.transforms.state_dict().items()
+            }.items():
+                state_dict[prefix + key] = value
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+
     def transform(self, X: Tensor) -> Tensor:
         r"""Transform the inputs to a model.
 

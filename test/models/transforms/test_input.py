@@ -81,6 +81,18 @@ class NotSoAbstractInputTransform(InputTransform, Module):
 
 
 class TestInputTransforms(BotorchTestCase):
+    def test_batch_broadcasted_load_state_dict_without_transforms(self) -> None:
+        # Older checkpoints do not contain the transforms.
+        tf = BatchBroadcastedInputTransform([Normalize(d=2), Normalize(d=2)])
+        tf(torch.rand(2, 4, 2, device=self.device))
+        bounds = tf.transforms[0].bounds.clone()
+        tf.load_state_dict({})
+        self.assertTrue(torch.equal(tf.transforms[0].bounds, bounds))
+        with self.assertRaisesRegex(RuntimeError, "Missing key"):
+            state_dict = tf.state_dict()
+            del state_dict["transforms.0._offset"]
+            tf.load_state_dict(state_dict)
+
     def test_abstract_base_input_transform(self) -> None:
         with self.assertRaises(TypeError):
             InputTransform()
