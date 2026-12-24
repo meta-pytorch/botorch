@@ -12,11 +12,13 @@ import torch
 from botorch.exceptions.warnings import OptimizationWarning
 from botorch.fit import fit_gpytorch_mll
 from botorch.models.gp_regression import SingleTaskGP
+from botorch.models.model_list_gp_regression import ModelListGP
 from botorch.models.transforms import Normalize, Standardize
 from botorch.models.transforms.input import InputStandardize
 from botorch.models.transforms.outcome import Log
 from botorch.posteriors import GPyTorchPosterior
 from botorch.sampling import SobolQMCNormalSampler
+from botorch.sampling.list_sampler import ListSampler
 from botorch.utils.datasets import SupervisedDataset
 from botorch.utils.test_helpers import get_pvar_expected
 from botorch.utils.testing import BotorchTestCase, get_random_data
@@ -440,6 +442,88 @@ class TestGPRegressionBase(BotorchTestCase):
             fit_gpytorch_mll(mll, optimizer_kwargs={"options": {"maxiter": 2}})
             tf_X = intf(X)
             self.assertEqual(X.shape, tf_X.shape)
+
+
+class TestEmptyFantasyBatches(BotorchTestCase):
+    def test_empty_fantasy_preserves_broadcast_gp_posterior(self):
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        train_X = torch.linspace(0.05, 0.95, 12, **tkwargs).reshape(2, 6, 1)
+        test_X = torch.tensor([[0.22], [0.78]], **tkwargs)
+        cases = (((2,), 1, False), ((4, 1), 2, True), ((), 2, True))
+        for query_batch, m, fixed_noise in cases:
+            with self.subTest(query_batch=query_batch, m=m, fixed_noise=fixed_noise):
+                train_Y = (3 * train_X).sin()
+                if m == 2:
+                    train_Y = torch.cat((train_Y, (2 * train_X).cos()), dim=-1)
+                noise = 0.05
+                model = SingleTaskGP(
+                    train_X,
+                    train_Y,
+                    train_Yvar=torch.full_like(train_Y, noise) if fixed_noise else None,
+                    outcome_transform=None,
+                )
+                model.covar_module.lengthscale = 0.4
+                if not fixed_noise:
+                    model.likelihood.noise = noise
+
+                # Independent dense GP conditioning, with zero prior mean.
+                def kernel(A, B):
+                    return (-0.5 * ((A - B.transpose(-1, -2)) / 0.4).square()).exp()
+
+                K = kernel(train_X, train_X) + noise * torch.eye(6, **tkwargs)
+                cross = kernel(test_X, train_X)
+                expected_mean = cross @ torch.linalg.solve(K, train_Y)
+                expected_var = (
+                    (
+                        kernel(test_X, test_X)
+                        - cross @ torch.linalg.solve(K, cross.transpose(-1, -2))
+                    )
+                    .diagonal(dim1=-2, dim2=-1)
+                    .unsqueeze(-1)
+                )
+                expected_var = expected_var.expand_as(expected_mean)
+
+                model.posterior(test_X)  # Initialize exact-GP conditioning caches.
+                sampler = SobolQMCNormalSampler(torch.Size([3]), seed=73)
+                fantasy = model.fantasize(
+                    X=train_X.new_empty(query_batch + (0, 1)), sampler=sampler
+                )
+                batch = torch.Size([3]) + torch.broadcast_shapes(query_batch, (2,))
+                self.assertEqual(fantasy.batch_shape, batch)
+                posterior = fantasy.posterior(test_X)
+                torch.testing.assert_close(
+                    posterior.mean, expected_mean.expand(batch + (2, m))
+                )
+                torch.testing.assert_close(
+                    posterior.variance, expected_var.expand(batch + (2, m))
+                )
+
+    def test_decoupled_fantasy_preserves_unobserved_batched_component(self):
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        train_X = torch.linspace(0.1, 0.9, 12, **tkwargs).reshape(2, 6, 1)
+        train_Y = (3 * train_X).sin()
+        observed = SingleTaskGP(train_X, train_Y)
+        untouched = SingleTaskGP(train_X, train_Y.cos())
+        test_X = torch.tensor([[0.35], [0.7]], **tkwargs)
+        before = untouched.posterior(test_X)
+
+        sample_shape = torch.Size([3])
+        fantasy = ModelListGP(observed, untouched).fantasize(
+            X=train_X[..., :1, :],
+            sampler=ListSampler(
+                SobolQMCNormalSampler(sample_shape, seed=72),
+                SobolQMCNormalSampler(sample_shape, seed=73),
+            ),
+            evaluation_mask=torch.tensor([[True, False]], device=self.device),
+        )
+        left, right = fantasy.models
+        self.assertEqual(left.batch_shape, torch.Size([3, 2]))
+        self.assertEqual(right.batch_shape, torch.Size([3, 2]))
+        self.assertEqual(left.train_inputs[0].shape[-2], 7)
+        self.assertEqual(right.train_inputs[0].shape[-2], 6)
+        after = right.posterior(test_X)
+        torch.testing.assert_close(after.mean, before.mean.expand(3, 2, 2, 1))
+        torch.testing.assert_close(after.variance, before.variance.expand(3, 2, 2, 1))
 
 
 class TestSingleTaskGP(TestGPRegressionBase):
