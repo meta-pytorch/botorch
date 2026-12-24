@@ -10,6 +10,27 @@ from botorch.utils.testing import BotorchTestCase
 
 
 class TestHeterogeneousTargetConditioning(BotorchTestCase):
+    def test_condition_on_full_layout(self) -> None:
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        model = HeterogeneousMTGP(
+            train_Xs=[torch.rand(6, 2, **tkwargs), torch.rand(6, 3, **tkwargs)],
+            train_Ys=[torch.rand(6, 1, **tkwargs) for _ in range(2)],
+            train_Yvars=None,
+            feature_indices=[[0, 1], [0, 1, 2]],
+            full_feature_dim=3,
+            rank=1,
+        ).eval()
+        X = torch.cat(
+            [torch.rand(2, 2, **tkwargs), torch.zeros(2, 1, **tkwargs)], dim=-1
+        )
+        Y = torch.rand(2, 1, **tkwargs)
+        model.posterior(X)
+        expected = model.condition_on_observations(X=X, Y=Y).posterior(X).mean
+        conditioned = model.condition_on_observations(
+            X=model._map_target_inputs(X), Y=Y
+        )
+        self.assertAllClose(conditioned.posterior(X).mean, expected)
+
     def test_target_conditioning_matches_gaussian_law(self):
         devices = [torch.device("cpu")]
         if torch.cuda.is_available():

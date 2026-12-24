@@ -300,10 +300,27 @@ class HeterogeneousMTGP(MultiTaskGP):
     def condition_on_observations(
         self, X: Tensor, Y: Tensor, **kwargs: Any
     ) -> "HeterogeneousMTGP":
-        """Condition on observations in the public target-task feature layout."""
-        return super().condition_on_observations(
-            X=self._map_target_inputs(X), Y=Y, **kwargs
-        )
+        """Condition the model on new observations.
+
+        Args:
+            X: A ``batch_shape x n x (d_target + 1)``-dim tensor of target-task inputs
+                in the layout used by ``posterior``, or a
+                ``batch_shape x n x (full_feature_dim + 1)``-dim tensor in the layout
+                of the training inputs.
+            Y: A ``batch_shape x n x 1``-dim tensor of observations.
+            kwargs: Passed to ``MultiTaskGP.condition_on_observations``.
+
+        Returns:
+            The conditioned model.
+        """
+        # If both layouts have the same size, all features are target features and
+        # the mapping only permutes the columns to the order of the target task.
+        if (
+            X.shape[-1] != self.full_feature_dim + 1
+            or len(self.feature_indices[0]) == self.full_feature_dim
+        ):
+            X = self._map_target_inputs(X)
+        return super().condition_on_observations(X=X, Y=Y, **kwargs)
 
     def _split_inputs(self, x: Tensor) -> tuple[Tensor, Tensor, Tensor]:
         r"""Returns x itself along with a tensor containing the task indices only.
