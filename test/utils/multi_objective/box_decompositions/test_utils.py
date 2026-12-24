@@ -391,9 +391,13 @@ class TestFastPartitioningUtils(BotorchTestCase):
             bd = FastNondominatedPartitioning(
                 ref_point=torch.zeros(m, **tkwargs), Y=torch.rand(10, m, **tkwargs)
             )
+            U2, Z2 = bd._get_initial_local_upper_bounds_2()
+            U2, Z2 = update_local_upper_bounds_incremental(
+                new_pareto_Y=-bd._U, U=U2, Z=Z2
+            )
             for Z, U, ref_point in (
                 (bd._Z, bd._U, bd._neg_ref_point.view(-1)),
-                (bd._Z2, bd._U2, torch.full((m,), float("inf"), **tkwargs)),
+                (Z2, U2, torch.full((m,), float("inf"), **tkwargs)),
             ):
                 self.assertTrue(
                     torch.equal(
