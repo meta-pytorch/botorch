@@ -173,8 +173,8 @@ class LogProbabilityOfImprovement(AnalyticAcquisitionFunction):
                 Improvement values at the given design points ``X``.
         """
         mean, sigma = self._mean_and_sigma(X)  # ``(b1 x ... bk) x 1``
-        # ``best_f`` is a scalar or ``(b1 x ... bk)``-dim: add the output dimension
-        u = _scaled_improvement(mean, sigma, self.best_f.unsqueeze(-1), self.maximize)
+        best_f = _add_output_dim(self.best_f, mean)
+        u = _scaled_improvement(mean, sigma, best_f, self.maximize)
         return log_Phi(u.squeeze(-1))
 
 
@@ -230,8 +230,8 @@ class ProbabilityOfImprovement(AnalyticAcquisitionFunction):
                 values at the given design points ``X``.
         """
         mean, sigma = self._mean_and_sigma(X)  # ``(b1 x ... bk) x 1``
-        # ``best_f`` is a scalar or ``(b1 x ... bk)``-dim: add the output dimension
-        u = _scaled_improvement(mean, sigma, self.best_f.unsqueeze(-1), self.maximize)
+        best_f = _add_output_dim(self.best_f, mean)
+        u = _scaled_improvement(mean, sigma, best_f, self.maximize)
         return Phi(u.squeeze(-1))
 
 
@@ -363,8 +363,8 @@ class ExpectedImprovement(AnalyticAcquisitionFunction):
             given design points ``X``.
         """
         mean, sigma = self._mean_and_sigma(X)  # ``(b1 x ... bk) x 1``
-        # ``best_f`` is a scalar or ``(b1 x ... bk)``-dim: add the output dimension
-        u = _scaled_improvement(mean, sigma, self.best_f.unsqueeze(-1), self.maximize)
+        best_f = _add_output_dim(self.best_f, mean)
+        u = _scaled_improvement(mean, sigma, best_f, self.maximize)
         return (sigma * _ei_helper(u)).squeeze(-1)
 
 
@@ -428,8 +428,8 @@ class LogExpectedImprovement(AnalyticAcquisitionFunction):
                 Expected Improvement values at the given design points ``X``.
         """
         mean, sigma = self._mean_and_sigma(X)  # ``(b1 x ... bk) x 1``
-        # ``best_f`` is a scalar or ``(b1 x ... bk)``-dim: add the output dimension
-        u = _scaled_improvement(mean, sigma, self.best_f.unsqueeze(-1), self.maximize)
+        best_f = _add_output_dim(self.best_f, mean)
+        u = _scaled_improvement(mean, sigma, best_f, self.maximize)
         return (_log_ei_helper(u) + sigma.log()).squeeze(-1)
 
 
@@ -1176,6 +1176,22 @@ class PosteriorStandardDeviation(AnalyticAcquisitionFunction):
 
 
 # --------------- Helper functions for analytic acquisition functions. ---------------
+
+
+def _add_output_dim(best_f: Tensor, mean: Tensor) -> Tensor:
+    """Add the output dimension of ``mean`` to a scalar or batched ``best_f``.
+
+    Args:
+        best_f: A scalar or a ``(b1 x ... bk)``-dim tensor. A tensor that already has
+            the output dimension, i.e., the shape of ``mean``, is returned as is.
+        mean: A ``(b1 x ... bk) x 1``-dim tensor of posterior means.
+
+    Returns:
+        A tensor that broadcasts with ``mean``.
+    """
+    if best_f.ndim > 0 and best_f.shape == mean.shape[-best_f.ndim :]:
+        return best_f
+    return best_f.unsqueeze(-1)
 
 
 def _scaled_improvement(

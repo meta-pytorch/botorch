@@ -68,6 +68,24 @@ NEI_NOISE = [
 
 
 class TestExpectedImprovement(BotorchTestCase):
+    def test_best_f_with_output_dim(self) -> None:
+        # ``best_f`` may already have the shape ``b x 1`` of the posterior mean.
+        mean = torch.tensor([[[0.0]], [[0.5]], [[1.0]]], device=self.device)
+        mm = MockModel(MockPosterior(mean=mean, variance=torch.ones_like(mean)))
+        X = torch.zeros(3, 1, 1, device=self.device)
+        best_f = torch.tensor([1.0, 0.5, 0.0], device=self.device)
+        for acqf_cls in (
+            ExpectedImprovement,
+            LogExpectedImprovement,
+            ProbabilityOfImprovement,
+            LogProbabilityOfImprovement,
+        ):
+            expected = acqf_cls(model=mm, best_f=best_f)(X)
+            self.assertEqual(expected.shape, torch.Size([3]))
+            self.assertAllClose(
+                acqf_cls(model=mm, best_f=best_f.unsqueeze(-1))(X), expected
+            )
+
     def test_expected_improvement(self):
         mean = torch.tensor([[-0.5]], device=self.device)
         variance = torch.ones(1, 1, device=self.device)
