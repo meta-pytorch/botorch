@@ -45,7 +45,9 @@ class AugmentedUpperConfidenceBound(UpperConfidenceBound):
     / (c(s) (1 + abs(mu(x) - mu_s(x))))`,
     where ``mu`` and ``sigma`` are the posterior mean and standard deviation of the AGP,
     ``mu_s`` is the posterior mean of the GP modelling the s-th source and
-    c(s) is the cost of the source s. For minimization, the numerator is
+    c(s) is the cost of the source s. A negative numerator is multiplied by the
+    denominator instead, such that a higher cost never increases the value. For
+    minimization, the numerator is
     ``y^+ - (mu(x) - sqrt(beta) * sigma(x))``.
     """
 
@@ -113,8 +115,12 @@ class AugmentedUpperConfidenceBound(UpperConfidenceBound):
             mean, sigma = self._mean_and_sigma(
                 X[source_idxs[s], :, :-1], self.model.models[s]
             )
-            alpha[source_idxs[s]] = cb[source_idxs[s]] / (
-                self.cost[s] * (1 + torch.abs(agp_mean[source_idxs[s]] - mean))
+            penalty = self.cost[s] * (1 + torch.abs(agp_mean[source_idxs[s]] - mean))
+            cb_s = cb[source_idxs[s]]
+            # Multiply a negative numerator, such that a larger penalty always
+            # decreases the acquisition value.
+            alpha[source_idxs[s]] = torch.where(
+                cb_s >= 0, cb_s / penalty, cb_s * penalty
             )
         return alpha.view(batch_shape)
 

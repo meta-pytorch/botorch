@@ -40,7 +40,8 @@ class TestAugmentedUpperConfidenceBound(BotorchTestCase):
     def _get_expected_aucb(self, model, X, best_f, beta, cost, maximize=True):
         r"""Evaluate the AUCB formula point by point, for ``batch_shape x 1 x d`` X:
         ``(mu(x) + sqrt(beta) * sigma(x) - y^+) / (c(s) (1 + |mu(x) - mu_s(x)|))``,
-        with numerator ``y^+ - (mu(x) - sqrt(beta) * sigma(x))`` for minimization.
+        with numerator ``y^+ - (mu(x) - sqrt(beta) * sigma(x))`` for minimization. A
+        negative numerator is multiplied by the denominator instead.
         """
         values = []
         with torch.no_grad():
@@ -52,11 +53,23 @@ class TestAugmentedUpperConfidenceBound(BotorchTestCase):
                 sigma = posterior.variance.sqrt().item()
                 mean_s = model.models[s].posterior(x).mean.item()
                 improvement = mean - best_f if maximize else best_f - mean
-                values.append(
-                    (improvement + beta**0.5 * sigma)
-                    / (cost[s] * (1 + abs(mean - mean_s)))
-                )
+                value = improvement + beta**0.5 * sigma
+                penalty = cost[s] * (1 + abs(mean - mean_s))
+                values.append(value / penalty if value >= 0 else value * penalty)
         return torch.tensor(values, device=X.device, dtype=X.dtype).view(X.shape[:-2])
+
+    def test_cost_penalty_for_negative_improvement(self) -> None:
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        X = torch.rand(20, 1, **tkwargs)
+        sources = torch.arange(20, **tkwargs).unsqueeze(-1) // 10
+        Y = torch.sin(6 * X)
+        model = SingleTaskAugmentedGP(torch.cat([X, sources], dim=-1), Y)
+        acqf = AugmentedUpperConfidenceBound(
+            model, beta=0.01, cost={0: 1.0, 1: 100.0}, best_f=Y.max() + 5
+        )
+        values = acqf(torch.tensor([[[0.5, 0.0]], [[0.5, 1.0]]], **tkwargs))
+        self.assertTrue((values < 0).all())
+        self.assertGreater(values[0].item(), values[1].item())
 
     def test_invalid_beta(self) -> None:
         model = self._get_mock_agp(torch.Size([]), torch.double)

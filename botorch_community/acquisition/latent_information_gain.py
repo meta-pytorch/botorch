@@ -75,7 +75,9 @@ class LatentInformationGain(AcquisitionFunction):
         N, q, D = candidate_x.shape
         kl = torch.zeros(N, device=device, dtype=candidate_x.dtype)
 
-        # The encoder and decoder operate on input-transformed points.
+        # The encoder and decoder operate on input-transformed points. In train mode,
+        # transforms such as ``Normalize`` would learn new coefficients.
+        self.model.eval()
         train_X = self.model.transform_inputs(self.model.train_X)
         candidate_x = self.model.transform_inputs(candidate_x)
         x_c, y_c, _, _ = self.model.random_split_context_target(

@@ -39,6 +39,16 @@ class TestLatentInformationGain(unittest.TestCase):
         self.acquisition_function = LatentInformationGain(self.model)
         self.candidate_x = torch.rand(5, self.x_dim)
 
+    def test_input_transform_is_not_updated(self):
+        X, Y = torch.rand(20, 2) * 10, torch.rand(20, 1)
+        model = NeuralProcessModel(
+            X, Y, x_dim=2, y_dim=1, n_context=10, input_transform=Normalize(d=2)
+        )
+        model(X, Y)
+        bounds = model.input_transform.bounds.clone()
+        LatentInformationGain(model, num_samples=2)(torch.rand(3, 2, 2) * 100)
+        self.assertTrue(torch.equal(model.input_transform.bounds, bounds))
+
     def test_initialization(self):
         self.assertEqual(self.acquisition_function.num_samples, 10)
         self.assertEqual(self.acquisition_function.model, self.model)
