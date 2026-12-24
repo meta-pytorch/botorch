@@ -1362,18 +1362,19 @@ class TestGenOneShotHVKGInitialConditions(BotorchTestCase):
         self.assertAllClose(
             X_fantasies[..., 2], torch.full_like(X_fantasies[..., 2], 0.25)
         )
-        # inter-point constraints are not supported
-        with self.assertRaisesRegex(UnsupportedError, "Inter-point constraints"):
-            gen_one_shot_hvkg_initial_conditions(
-                inequality_constraints=[
-                    (
-                        torch.tensor([[0, 1], [1, 1]], device=self.device),
-                        torch.ones(2, **tkwargs),
-                        0.5,
-                    )
-                ],
-                **kwargs,
-            )
+        # inter-point constraints only apply to the candidates
+        ics = gen_one_shot_hvkg_initial_conditions(
+            inequality_constraints=[
+                (
+                    torch.tensor([[0, 1], [1, 1]], device=self.device),
+                    torch.ones(2, **tkwargs),
+                    0.5,
+                )
+            ],
+            **{**kwargs, "q": 2},
+        )
+        self.assertEqual(ics.shape, torch.Size([2, 6, 3]))
+        self.assertTrue((ics[:, :2, 1].sum(dim=-1) >= 0.5 - 1e-6).all())
 
 
 class TestGenValueFunctionInitialConditions(BotorchTestCase):

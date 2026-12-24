@@ -859,8 +859,8 @@ def _constraints_on_non_fidelity_dims(
 
     Args:
         constraints: A list of tuples ``(indices, coefficients, rhs)`` of
-            constraints on the columns of the full space (``indices`` must be
-            one-dimensional), or None.
+            constraints on the columns of the full space, or None. Inter-point
+            constraints (two-dimensional ``indices``) are dropped.
         target_fidelities: A dictionary mapping the (non-negative) indices of the
             fidelity columns to their target fidelities.
         non_fidelity_dims: The indices of the non-fidelity columns, in order.
@@ -874,10 +874,9 @@ def _constraints_on_non_fidelity_dims(
     new_constraints = []
     for indices, coefficients, rhs in constraints:
         if indices.dim() != 1:
-            raise UnsupportedError(
-                "Inter-point constraints are not supported for "
-                "`qMultiFidelityHypervolumeKnowledgeGradient`."
-            )
+            # Inter-point constraints couple the ``q`` candidates. They do not
+            # apply to the fantasy designs.
+            continue
         keep = [k for k, i in enumerate(indices.tolist()) if i in non_fidelity_dims]
         for k, i in enumerate(indices.tolist()):
             if i in target_fidelities:
