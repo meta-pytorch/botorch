@@ -857,11 +857,12 @@ class ModelListGPyTorchModel(ModelList, GPyTorchModel, ABC):
                 covars = CatLinearOperator(
                     *[mvn.lazy_covariance_matrix.unsqueeze(-3) for mvn in mvn_list],
                     dim=-3,
+                    output_device=mean.device,
                 )  # List of m (b x q x 1 x 1) -> (b x q x m x 1 x 1)
                 mvn = MultitaskMultivariateNormal(
                     mean=mean,
-                    covariance_matrix=BlockDiagLinearOperator(covars, block_dim=-3).to(
-                        X
+                    covariance_matrix=BlockDiagLinearOperator(
+                        covars, block_dim=-3
                     ),  # (b x q x m x 1 x 1) -> (b x q x m x m)
                     interleaved=False,
                 )
