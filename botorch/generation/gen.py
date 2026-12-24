@@ -253,6 +253,11 @@ def gen_candidates_scipy(
         batched_bounds = (
             None if bounds is None else list(zip(bounds.lb, bounds.ub, strict=True))
         )
+        lbfgsb_options = dict(minimize_options)
+        if "ftol" in lbfgsb_options:
+            # ``fmin_l_bfgs_b_batched`` does not accept ``ftol`` together with
+            # ``factr`` (which has a non-trivial default value).
+            lbfgsb_options["factr"] = None
 
         with threadpool_limits(limits=1, user_api="blas"):
             if method == "L-BFGS-B":
@@ -264,7 +269,7 @@ def gen_candidates_scipy(
                     bounds=batched_bounds,
                     callback=options.get("callback", None),
                     pass_batch_indices=True,
-                    **minimize_options,
+                    **lbfgsb_options,
                 )
             else:  # SLSQP
                 _, q, d = clamped_candidates.shape
@@ -591,8 +596,7 @@ FAST_PATH_OPTIONS: dict[str, set[str]] = {
     "L-BFGS-B": {
         "maxiter",
         "disp",
-        "iprint",
-        "max_cor",
+        "maxcor",
         "ftol",
         "pgtol",
         "factr",
