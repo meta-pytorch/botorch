@@ -68,6 +68,24 @@ NEI_NOISE = [
 
 
 class TestExpectedImprovement(BotorchTestCase):
+    def test_best_f_with_output_dim(self) -> None:
+        # ``best_f`` may already have the shape ``b x 1`` of the posterior mean.
+        mean = torch.tensor([[[0.0]], [[0.5]], [[1.0]]], device=self.device)
+        mm = MockModel(MockPosterior(mean=mean, variance=torch.ones_like(mean)))
+        X = torch.zeros(3, 1, 1, device=self.device)
+        best_f = torch.tensor([1.0, 0.5, 0.0], device=self.device)
+        for acqf_cls in (
+            ExpectedImprovement,
+            LogExpectedImprovement,
+            ProbabilityOfImprovement,
+            LogProbabilityOfImprovement,
+        ):
+            expected = acqf_cls(model=mm, best_f=best_f)(X)
+            self.assertEqual(expected.shape, torch.Size([3]))
+            self.assertAllClose(
+                acqf_cls(model=mm, best_f=best_f.unsqueeze(-1))(X), expected
+            )
+
     def test_expected_improvement(self):
         mean = torch.tensor([[-0.5]], device=self.device)
         variance = torch.ones(1, 1, device=self.device)
@@ -254,6 +272,38 @@ class TestExpectedImprovement(BotorchTestCase):
             LogExpectedImprovement(
                 model=mm, best_f=0.0, posterior_transform=IdentityMCObjective()
             )
+
+    def test_batched_best_f(self):
+        # A ``b``-dim ``best_f`` (batch mode) applies to the ``b`` t-batches of ``X``,
+        # also for batched models (here a fantasy model, as in qMultiStepLookahead).
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        train_X = torch.rand(6, 2, **tkwargs)
+        train_Y = torch.sin(6 * train_X).sum(dim=-1, keepdim=True)
+        model = SingleTaskGP(train_X, train_Y).eval()
+        model.posterior(train_X)  # initialize the caches for conditioning
+        fantasy_model = model.condition_on_observations(
+            X=torch.rand(2, 3, 1, 2, **tkwargs), Y=torch.randn(2, 3, 1, 1, **tkwargs)
+        )
+        for acqf_cls, (m, batch_shape) in itertools.product(
+            (
+                ExpectedImprovement,
+                LogExpectedImprovement,
+                ProbabilityOfImprovement,
+                LogProbabilityOfImprovement,
+            ),
+            ((model, torch.Size([3])), (fantasy_model, torch.Size([2, 3]))),
+        ):
+            with self.subTest(acqf_cls=acqf_cls.__name__, batch_shape=batch_shape):
+                X = torch.rand(*batch_shape, 1, 2, **tkwargs)
+                best_f = torch.rand(batch_shape, **tkwargs)
+                with catch_warnings():
+                    simplefilter("ignore", category=NumericsWarning)
+                    value = acqf_cls(model=m, best_f=best_f)(X)
+                    self.assertEqual(value.shape, batch_shape)
+                    for idx in itertools.product(*(range(s) for s in batch_shape)):
+                        # the value with the t-batch's (scalar) ``best_f``
+                        expected = acqf_cls(model=m, best_f=best_f[idx])(X)[idx]
+                        self.assertAllClose(value[idx], expected)
 
 
 class TestProbabilityOfImprovement(BotorchTestCase):
