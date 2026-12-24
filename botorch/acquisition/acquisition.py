@@ -12,6 +12,7 @@ import warnings
 from abc import ABC, abstractmethod
 
 import torch
+from botorch import settings
 from botorch.exceptions import BotorchWarning
 from botorch.models.model import Model, ModelDict
 from botorch.posteriors.posterior import Posterior
@@ -110,7 +111,8 @@ class MCSamplerMixin(ABC):
     r"""A mix-in for adding sampler functionality into an acquisition function class.
 
     Attributes:
-        _default_sample_shape: The ``sample_shape`` for the default sampler.
+        _default_sample_shape: The ``sample_shape`` for the default sampler. This is
+            overridden by ``botorch.settings.default_sample_shape``.
     """
 
     _default_sample_shape = torch.Size([512])
@@ -121,9 +123,14 @@ class MCSamplerMixin(ABC):
         Args:
             sampler: The sampler used to draw base samples for MC-based acquisition
                 functions. If ``None``, a sampler is generated on the fly within
-                the ``get_posterior_samples`` method using ``get_sampler``.
+                the ``get_posterior_samples`` method using ``get_sampler``. Its
+                sample shape can be set with
+                ``botorch.settings.default_sample_shape``.
         """
         self.sampler = sampler
+        default_sample_shape = settings.default_sample_shape.value()
+        if default_sample_shape is not None:
+            self._default_sample_shape = default_sample_shape
 
     def get_posterior_samples(self, posterior: Posterior) -> Tensor:
         r"""Sample from the posterior using the sampler.

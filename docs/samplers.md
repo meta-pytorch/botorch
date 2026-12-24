@@ -26,3 +26,8 @@ produce more accurate (i.e. lower variance) gradient estimates with much fewer
 samples relative to the `IIDNormalSampler`. To experiment with alternative
 sampling procedures, please see the source code for `SobolQMCNormalSampler` as
 an example.
+
+If no sampler is passed to an MC acquisition function, it constructs one that is
+suitable for the posterior. To change the number of samples of this default sampler
+without constructing a sampler, use the `botorch.settings.default_sample_shape`
+context manager when constructing the acquisition function.

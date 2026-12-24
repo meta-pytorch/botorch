@@ -7,6 +7,7 @@
 
 import gpytorch.settings as gp_settings
 import linear_operator.settings as linop_settings
+import torch
 from botorch import settings
 from botorch.utils.testing import BotorchTestCase
 
@@ -21,6 +22,18 @@ class TestSettings(BotorchTestCase):
             self.assertFalse(flag.off())
         self.assertFalse(flag.on())
         self.assertTrue(flag.off())
+
+    def test_default_sample_shape(self):
+        setting = settings.default_sample_shape
+        self.assertIsNone(setting.value())
+        with setting([16]):
+            self.assertEqual(setting.value(), torch.Size([16]))
+            with setting(torch.Size([2, 3])):
+                self.assertEqual(setting.value(), torch.Size([2, 3]))
+            with setting(None):
+                self.assertIsNone(setting.value())
+            self.assertEqual(setting.value(), torch.Size([16]))
+        self.assertIsNone(setting.value())
 
 
 class TestDefaultGPyTorchLinOpSettings(BotorchTestCase):
