@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import torch
 from botorch.sampling.pathwise.utils import (
     TInputTransform,
@@ -62,6 +64,13 @@ class KernelEvaluationMap(FeatureMap):
             self.register_buffer("points", points)
         self.input_transform = input_transform
         self.output_transform = output_transform
+
+    def _load_from_state_dict(
+        self, state_dict: dict[str, Any], prefix: str, *args: Any, **kwargs: Any
+    ) -> None:
+        # Older checkpoints do not contain the points.
+        state_dict.setdefault(prefix + "points", self.points)
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def forward(self, x: Tensor) -> Tensor | LinearOperator:
         return self.kernel(x, self.points)

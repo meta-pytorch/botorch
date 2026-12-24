@@ -17,6 +17,17 @@ from torch.nn import Parameter
 
 
 class TestFeatureMaps(BotorchTestCase):
+    def test_load_state_dict_without_points(self) -> None:
+        # Older checkpoints do not contain the points.
+        points = torch.rand(3, 2, device=self.device)
+        feature_map = KernelEvaluationMap(
+            kernel=MaternKernel(ard_num_dims=2).to(self.device), points=points
+        )
+        state_dict = feature_map.state_dict()
+        del state_dict["points"]
+        feature_map.load_state_dict(state_dict)
+        self.assertTrue(torch.equal(feature_map.points, points))
+
     def test_kernel_evaluation_map_points_follow_module_conversion(self):
         devices = [torch.device("cpu")]
         if torch.cuda.is_available():
