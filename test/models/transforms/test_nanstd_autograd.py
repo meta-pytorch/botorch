@@ -11,6 +11,10 @@ from botorch.models.transforms.utils import nanstd
 
 
 class TestNanstdAutograd(unittest.TestCase):
+    def test_nonfinite_values_are_propagated(self) -> None:
+        for values in ([1.0, float("inf"), 2.0], [-float("inf"), float("inf")]):
+            self.assertFalse(nanstd(torch.tensor(values), dim=-1).isfinite())
+
     def test_observed_values_match_std_with_finite_first_and_second_derivatives(self):
         devices = ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]
         for device in devices:

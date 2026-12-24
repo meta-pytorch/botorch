@@ -160,9 +160,10 @@ def nanstd(X: Tensor, dim: int, keepdim: bool = False) -> Tensor:
     variance = centered.square().sum(dim=dim, keepdim=True) / (n - 1).clamp_min(1)
     # Mask before nonlinear arithmetic so a missing value cannot contaminate
     # observed-coordinate derivatives. Select the zero subgradient for a
-    # constant slice without differentiating sqrt at zero.
-    positive = variance > 0
-    std = torch.where(positive, torch.where(positive, variance, 1).sqrt(), 0)
+    # constant slice without differentiating sqrt at zero. Non-finite variances
+    # are propagated.
+    zero = variance == 0
+    std = torch.where(zero, 0, torch.where(zero, 1, variance).sqrt())
     result = torch.where(n > 1, std, std.new_full((), float("nan")))
     return result if keepdim else result.squeeze(dim)
 
