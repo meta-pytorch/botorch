@@ -49,9 +49,10 @@ class LinearTruncatedFidelityKernel(Kernel):
         >>> batch_x = torch.rand(2, 10, 5)
         >>> # Batch: Simple option
         >>> covar_module = LinearTruncatedFidelityKernel(
-        >>>     fidelity_dims=[4], dimension=5, batch_shape=torch.Size([2])
-        >>> )
-        >>> covar = covar_module(batch_x)  # Output: LinearOperator (2 x 10 x 10)
+        ...     fidelity_dims=[4], dimension=5, batch_shape=torch.Size([2])
+        ... )
+        >>> # Output: LinearOperator of size (2 x 10 x 10)
+        >>> covar = covar_module(batch_x)
     """
 
     def __init__(  # noqa C901

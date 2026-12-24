@@ -68,7 +68,7 @@ class GenericDeterministicModel(DeterministicModel):
     r"""A generic deterministic model constructed from a callable.
 
     Example:
-        >>> f = lambda x: x.sum(dim=-1, keep_dims=True)
+        >>> f = lambda x: x.sum(dim=-1, keepdim=True)
         >>> model = GenericDeterministicModel(f)
     """
 

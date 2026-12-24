@@ -23,6 +23,8 @@ References
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 import torch
 from botorch.utils.multi_objective.box_decompositions.box_decomposition import (
     BoxDecomposition,
@@ -30,11 +32,14 @@ from botorch.utils.multi_objective.box_decompositions.box_decomposition import (
 )
 from botorch.utils.multi_objective.box_decompositions.utils import (
     _expand_ref_point,
+    batch_update_local_upper_bounds_incremental,
     compute_non_dominated_hypercell_bounds_2d,
     get_partition_bounds,
     update_local_upper_bounds_incremental,
 )
 from torch import Tensor
+
+MAX_JOINT_DECOMPOSITIONS = 16
 
 
 class NondominatedPartitioning(BoxDecomposition):
@@ -387,6 +392,54 @@ class FastNondominatedPartitioning(FastPartitioning):
         """
         super().__init__(ref_point=ref_point, Y=Y)
 
+    @classmethod
+    def from_outcomes_list(
+        cls, ref_point: Tensor, Ys: Iterable[Tensor]
+    ) -> list[FastNondominatedPartitioning]:
+        r"""Construct one partitioning per set of outcomes.
+
+        This is equivalent to ``[cls(ref_point=ref_point, Y=Y) for Y in Ys]``, but
+        with more than two outcomes the decompositions are computed jointly, which is
+        much faster when there are many sets, e.g. one per posterior sample.
+
+        Args:
+            ref_point: A ``m``-dim tensor containing the reference point.
+            Ys: An iterable of ``n_i x m``-dim tensors.
+
+        Returns:
+            A list of partitionings, one per element of ``Ys``.
+        """
+        if ref_point.shape[-1] == 2:
+            return [cls(ref_point=ref_point, Y=Y) for Y in Ys]
+        partitionings, non_empty = [], []
+        for Y in Ys:
+            p = cls(ref_point=ref_point)
+            p._update_neg_Y(Y=Y)
+            p._validate_inputs()
+            p._reset_pareto_Y()
+            if p._neg_pareto_Y.shape[-2] == 0:
+                p._get_single_cell()
+            else:
+                non_empty.append(p)
+            partitionings.append(p)
+        # Decomposing all sets at once would be slightly faster, but the peak memory
+        # usage grows with the number of sets that are decomposed jointly.
+        for i in range(0, len(non_empty), MAX_JOINT_DECOMPOSITIONS):
+            chunk = non_empty[i : i + MAX_JOINT_DECOMPOSITIONS]
+            Us, Zs = batch_update_local_upper_bounds_incremental(
+                [p._neg_pareto_Y for p in chunk],
+                *chunk[0]._get_initial_local_upper_bounds(),
+            )
+            U2s, Z2s = batch_update_local_upper_bounds_incremental(
+                [-U for U in Us], *chunk[0]._get_initial_local_upper_bounds_2()
+            )
+            for p, U, Z, U2, Z2 in zip(chunk, Us, Zs, U2s, Z2s):
+                p.register_buffer("_U", U)
+                p._Z = Z
+                p._set_cell_bounds_from_local_upper_bounds(U=U2, Z=Z2)
+            del U2s, Z2s, U2, Z2
+        return partitionings
+
     def _get_single_cell(self) -> None:
         r"""Set the partitioning to be a single cell in the case of no Pareto points."""
         cell_bounds = torch.full(
@@ -398,6 +451,28 @@ class FastNondominatedPartitioning(FastPartitioning):
         cell_bounds[0] = self.ref_point
         self.hypercell_bounds = cell_bounds
 
+    def _get_initial_local_upper_bounds_2(self) -> tuple[Tensor, Tensor]:
+        r"""Get the initial bounds and defining points for the second problem."""
+        U2 = torch.full(
+            torch.Size([1]) + self._neg_ref_point.shape,
+            float("inf"),
+            dtype=self._neg_ref_point.dtype,
+            device=self._neg_ref_point.device,
+        )
+        # use ref point for maximization as the ideal point for minimization.
+        Z2 = self.ref_point.expand(1, self.num_outcomes, self.num_outcomes).clone()
+        for j in range(self._neg_ref_point.shape[-1]):
+            Z2[0, j, j] = U2[0, j]
+        return U2, Z2
+
+    def _set_cell_bounds_from_local_upper_bounds(self, U: Tensor, Z: Tensor) -> None:
+        r"""Set the cell bounds given the solution of the second problem."""
+        self.hypercell_bounds = get_partition_bounds(
+            Z=Z,
+            U=U,
+            ref_point=torch.full_like(self._neg_ref_point, float("inf")),
+        )
+
     def _get_partitioning(self) -> None:
         r"""Compute non-dominated partitioning.
 
@@ -408,32 +483,15 @@ class FastNondominatedPartitioning(FastPartitioning):
         problem with a reference point of [infinity]^m and computes a dominated
         partitioning for this minimization problem.
         """
-        new_ref_point = torch.full(
-            torch.Size([1]) + self._neg_ref_point.shape,
-            float("inf"),
-            dtype=self._neg_ref_point.dtype,
-            device=self._neg_ref_point.device,
-        )
-        # initialize local upper bounds for the second minimization problem
-        self._U2 = new_ref_point
-        # initialize defining points for the second minimization problem
-        # use ref point for maximization as the ideal point for minimization.
-        self._Z2 = self.ref_point.expand(
-            1, self.num_outcomes, self.num_outcomes
-        ).clone()
-        for j in range(self._neg_ref_point.shape[-1]):
-            self._Z2[0, j, j] = self._U2[0, j]
+        # initialize local upper bounds and defining points for the second
+        # minimization problem
+        U2, Z2 = self._get_initial_local_upper_bounds_2()
         # incrementally update local upper bounds and defining points
         # for each new Pareto point
-        self._U2, self._Z2 = update_local_upper_bounds_incremental(
-            new_pareto_Y=-self._U,
-            U=self._U2,
-            Z=self._Z2,
+        U2, Z2 = update_local_upper_bounds_incremental(
+            new_pareto_Y=-self._U, U=U2, Z=Z2
         )
-        cell_bounds = get_partition_bounds(
-            Z=self._Z2, U=self._U2, ref_point=new_ref_point.view(-1)
-        )
-        self.hypercell_bounds = cell_bounds
+        self._set_cell_bounds_from_local_upper_bounds(U=U2, Z=Z2)
 
     def _partition_space_2d(self) -> None:
         r"""Partition the non-dominated space into disjoint hypercells.

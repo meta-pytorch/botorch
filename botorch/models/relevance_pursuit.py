@@ -480,14 +480,14 @@ def forward_relevance_pursuit(
 
     Example:
         >>> base_noise = HomoskedasticNoise(
-        >>>    noise_constraint=NonTransformedInterval(
-        >>>        1e-5, 1e-1, initial_value=1e-3
-        >>>    )
-        >>> )
+        ...     noise_constraint=NonTransformedInterval(
+        ...         1e-5, 1e-1, initial_value=1e-3
+        ...     )
+        ... )
         >>> likelihood = SparseOutlierGaussianLikelihood(
-        >>>    base_noise=base_noise,
-        >>>    dim=X.shape[0],
-        >>> )
+        ...     base_noise=base_noise,
+        ...     dim=X.shape[0],
+        ... )
         >>> model = SingleTaskGP(train_X=X, train_Y=Y, likelihood=likelihood)
         >>> mll = ExactMarginalLogLikelihood(model.likelihood, model)
         >>> # NOTE: ``likelihood.noise_covar`` is the ``RelevancePursuitMixin``
@@ -597,14 +597,14 @@ def backward_relevance_pursuit(
 
     Example:
         >>> base_noise = HomoskedasticNoise(
-        >>>    noise_constraint=NonTransformedInterval(
-        >>>        1e-5, 1e-1, initial_value=1e-3
-        >>>    )
-        >>> )
+        ...     noise_constraint=NonTransformedInterval(
+        ...         1e-5, 1e-1, initial_value=1e-3
+        ...     )
+        ... )
         >>> likelihood = SparseOutlierGaussianLikelihood(
-        >>>    base_noise=base_noise,
-        >>>    dim=X.shape[0],
-        >>> )
+        ...     base_noise=base_noise,
+        ...     dim=X.shape[0],
+        ... )
         >>> model = SingleTaskGP(train_X=X, train_Y=Y, likelihood=likelihood)
         >>> mll = ExactMarginalLogLikelihood(model.likelihood, model)
         >>> # NOTE: ``likelihood.noise_covar`` is the ``RelevancePursuitMixin``
@@ -701,10 +701,15 @@ def get_posterior_over_support(
     Assumes we are storing both likelihood and GP model in the model_trace.
 
     Example:
+        >>> base_noise = HomoskedasticNoise(
+        ...     noise_constraint=NonTransformedInterval(
+        ...         1e-5, 1e-1, initial_value=1e-3
+        ...     )
+        ... )
         >>> likelihood = SparseOutlierGaussianLikelihood(
-        >>>    base_noise=base_noise,
-        >>>    dim=X.shape[0],
-        >>> )
+        ...     base_noise=base_noise,
+        ...     dim=X.shape[0],
+        ... )
         >>> model = SingleTaskGP(train_X=X, train_Y=Y, likelihood=likelihood)
         >>> mll = ExactMarginalLogLikelihood(model.likelihood, model)
         >>> # NOTE: ``likelihood.noise_covar`` is the ``RelevancePursuitMixin``
@@ -712,8 +717,8 @@ def get_posterior_over_support(
         >>> sparse_module, model_trace = backward_relevance_pursuit(sparse_module, mll)
         >>> # NOTE: SparseOutlierNoise is the type of ``sparse_module``
         >>> support_size, bmc_probabilities = get_posterior_over_support(
-        >>>    SparseOutlierNoise, model_trace, prior_mean_of_support=2.0
-        >>> )
+        ...     SparseOutlierNoise, model_trace, prior_mean_of_support=2.0
+        ... )
 
     Args:
         rp_class: The relevance pursuit class to use for computing the support size.

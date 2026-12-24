@@ -65,8 +65,8 @@ class MOMF(qExpectedHypervolumeImprovement):
         Example:
             >>> model = SingleTaskGP(train_X, train_Y)
             >>> ref_point = [0.0, 0.0, 0.0]
-            >>> cost_func = lambda X: 5 + X[..., -1]
-            >>> momf = MOMF(model, ref_point, partitioning, cost_func)
+            >>> cost_func = lambda X: 5 + X[..., -1:]
+            >>> momf = MOMF(model, ref_point, partitioning, cost_call=cost_func)
             >>> momf_val = momf(test_X)
 
         Args:

@@ -37,6 +37,7 @@ class MCSampler(Module, ABC):
     Example:
         This method is usually not called directly, but via the sampler's
         ``__call__`` method:
+
         >>> posterior = model.posterior(test_X)
         >>> samples = sampler(posterior)
     """
