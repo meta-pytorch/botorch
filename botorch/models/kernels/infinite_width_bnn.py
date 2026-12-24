@@ -126,7 +126,8 @@ class InfiniteWidthBNNKernel(Kernel):
             self.weight_var * (x1.matmul(x2.transpose(-2, -1)) / x1.shape[-1])
             + self.bias_var
         )
-        coincident = (x1.unsqueeze(-2) == x2.unsqueeze(-3)).all(dim=-1)
+        # The p=0 distance counts the coordinates that differ.
+        coincident = torch.cdist(x1.detach(), x2.detach(), p=0) == 0
 
         for layer in range(self.depth):
             if layer == 0:
