@@ -25,11 +25,13 @@ without having to do too many expensive high-fidelity evaluations.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Sequence
 from typing import Any, cast
 
 import torch
 from botorch.exceptions.errors import UnsupportedError
+from botorch.exceptions.warnings import InputDataWarning
 from botorch.models.gp_regression import SingleTaskGP
 from botorch.models.kernels.downsampling import DownsamplingKernel
 from botorch.models.kernels.exponential_decay import ExponentialDecayKernel
@@ -84,7 +86,10 @@ class SingleTaskMultiFidelityGP(SingleTaskGP):
         Args:
             train_X: A ``batch_shape x n x (d + s)`` tensor of training features,
                 where ``s`` is the dimension of the fidelity parameters (either one
-                or two).
+                or two). After applying the ``input_transform``, the fidelity
+                parameters should be in ``[0, 1]``, where 1 is the target fidelity.
+                Only an iteration fidelity with ``linear_truncated=False`` may
+                exceed 1.
             train_Y: A ``batch_shape x n x m`` tensor of training observations.
             train_Yvar: An optional ``batch_shape x n x m`` tensor of observed
                 measurement noise.
@@ -131,6 +136,12 @@ class SingleTaskMultiFidelityGP(SingleTaskGP):
                 X=train_X, input_transform=input_transform
             )
 
+        _check_fidelity_range(
+            X=transformed_X,
+            iteration_fidelity=iteration_fidelity,
+            data_fidelities=data_fidelities,
+            linear_truncated=linear_truncated,
+        )
         self._set_dimensions(train_X=transformed_X, train_Y=train_Y)
         covar_module, subset_batch_dict = _setup_multifidelity_covar_module(
             dim=transformed_X.size(-1),
@@ -199,6 +210,42 @@ class SingleTaskMultiFidelityGP(SingleTaskGP):
                         "with output-batched parameters."
                     )
         return cast(SingleTaskMultiFidelityGP, super().subset_output(idcs=idcs))
+
+
+def _check_fidelity_range(
+    X: Tensor,
+    iteration_fidelity: int | None,
+    data_fidelities: Sequence[int] | None,
+    linear_truncated: bool,
+) -> None:
+    r"""Warn if fidelity parameters are outside of the range the kernels support.
+
+    ``LinearTruncatedFidelityKernel`` clamps the fidelities to ``[0, 1]``, and
+    ``DownsamplingKernel`` is NaN for fidelities greater than 1.
+
+    Args:
+        X: A ``batch_shape x n x d``-dim tensor of transformed training inputs.
+        iteration_fidelity: The column index of the iteration fidelity (optional).
+        data_fidelities: The column indices of the data fidelities (optional).
+        linear_truncated: Whether the model uses ``LinearTruncatedFidelityKernel``.
+    """
+    fidelity_dims = list(data_fidelities or [])
+    if linear_truncated and iteration_fidelity is not None:
+        fidelity_dims.append(iteration_fidelity)
+    # Construction does not fail for missing columns, so they are ignored here.
+    d = X.shape[-1]
+    fidelity_dims = [i for i in fidelity_dims if -d <= i < d]
+    fidelities = X[..., fidelity_dims]
+    # The tolerance allows for rounding errors of the input transform.
+    if ((fidelities < -1e-6) | (fidelities > 1 + 1e-6)).any():
+        warnings.warn(
+            f"The fidelity parameters in columns {fidelity_dims} are not contained in "
+            "[0, 1]. The fidelity kernels treat 1 as the target fidelity, and either "
+            "do not distinguish values outside of this range or are undefined there. "
+            "Please scale the fidelity parameters to [0, 1].",
+            InputDataWarning,
+            stacklevel=3,
+        )
 
 
 def _setup_multifidelity_covar_module(
