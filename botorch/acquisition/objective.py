@@ -80,10 +80,10 @@ class ScalarizedPosteriorTransform(PosteriorTransform):
     Example:
         Example for a model with two outcomes:
 
-        >>> weights = torch.tensor([0.5, 0.25])
+        >>> weights = torch.tensor([0.5, 0.25], dtype=torch.double)
         >>> posterior_transform = ScalarizedPosteriorTransform(weights)
-        >>> EI = ExpectedImprovement(
-        ... model, best_f=0.1, posterior_transform=posterior_transform
+        >>> LogEI = LogExpectedImprovement(
+        ...     model, best_f=0.1, posterior_transform=posterior_transform
         ... )
     """
 
@@ -324,7 +324,7 @@ class LinearMCObjective(MCAcquisitionObjective):
     Example:
         Example for a model with two outcomes:
 
-        >>> weights = torch.tensor([0.75, 0.25])
+        >>> weights = torch.tensor([0.75, 0.25], dtype=torch.double)
         >>> linear_objective = LinearMCObjective(weights)
         >>> samples = sampler(posterior)
         >>> objective = linear_objective(samples)
@@ -367,8 +367,8 @@ class GenericMCObjective(MCAcquisitionObjective):
 
     Example:
         >>> generic_objective = GenericMCObjective(
-                lambda Y, X: torch.sqrt(Y).sum(dim=-1),
-            )
+        ...     lambda Y, X: torch.sqrt(Y.clamp_min(0)).sum(dim=-1),
+        ... )
         >>> samples = sampler(posterior)
         >>> objective = generic_objective(samples)
     """
@@ -415,7 +415,7 @@ class ConstrainedMCObjective(GenericMCObjective):
 
     Example:
         >>> bound = 0.0
-        >>> objective = lambda Y: Y[..., 0]
+        >>> objective = lambda Y, X=None: Y[..., 0]
         >>> # apply non-negativity constraint on f(x)[1]
         >>> constraint = lambda Y: bound - Y[..., 1]
         >>> constrained_objective = ConstrainedMCObjective(objective, [constraint])
@@ -432,6 +432,7 @@ class ConstrainedMCObjective(GenericMCObjective):
         constraints: list[Callable[[Tensor], Tensor]],
         infeasible_cost: Tensor | float = 0.0,
         eta: Tensor | float = 1e-3,
+        fat: list[bool | None] | bool = False,
     ) -> None:
         r"""
         Args:
@@ -451,9 +452,15 @@ class ConstrainedMCObjective(GenericMCObjective):
                 constraints. In case of a tensor the length of the tensor must
                 match the number of provided constraints. The i-th constraint is
                 then estimated with the i-th eta value.
+            fat: Whether to apply a fat-tailed approximation to the feasibility
+                indicator instead of the sigmoid, either for all constraints or per
+                constraint as a list. A list entry ``None`` means that the
+                constraint delivers a probability of feasibility, see
+                ``compute_smoothed_feasibility_indicator``.
         """
         super().__init__(objective=objective)
         self.constraints = constraints
+        self.fat = fat
         if not isinstance(eta, Tensor):
             eta = torch.full((len(constraints),), eta)
         self.register_buffer("eta", eta)
@@ -479,6 +486,7 @@ class ConstrainedMCObjective(GenericMCObjective):
             samples=samples,
             infeasible_cost=self.infeasible_cost,
             eta=self.eta,
+            fat=self.fat,
         )
 
 
@@ -496,7 +504,7 @@ class LearnedObjective(MCAcquisitionObjective):
     posterior mean.
 
     Example:
-        >>> train_X = torch.rand(2, 2)
+        >>> train_X = torch.rand(2, 2, dtype=torch.double)
         >>> train_comps = torch.LongTensor([[0, 1]])
         >>> pref_model = PairwiseGP(train_X, train_comps)
         >>> learned_pref_obj = LearnedObjective(pref_model)

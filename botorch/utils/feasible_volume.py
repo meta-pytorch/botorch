@@ -78,7 +78,7 @@ def get_outcome_feasibility_probability(
         seed: The seed for the posterior sampler. If omitted, use a random seed.
 
     Returns:
-        Estimated proportion of features for which posterior samples satisfy
+        Estimated proportion of points for which posterior samples satisfy
         given outcome constraints with probability above or equal to
         the given threshold.
     """
@@ -108,12 +108,8 @@ def get_outcome_feasibility_probability(
     # summation is done across feasible outcome samples
     p_feas = feasible.sum(0).float() / feasible.size(0)
 
-    # proportion of features leading to the posterior outcome
-    # satisfying the given outcome constraints
-    # with at probability above a given threshold
-    p_outcome = (p_feas >= threshold).sum().item() / X.size(0)
-
-    return p_outcome
+    # Count points meeting the threshold across all batch dimensions.
+    return (p_feas >= threshold).sum().item() / p_feas.numel()
 
 
 def estimate_feasible_volume(

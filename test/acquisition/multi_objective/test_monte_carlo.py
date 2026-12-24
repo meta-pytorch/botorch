@@ -43,6 +43,7 @@ from botorch.models.gp_regression import SingleTaskGP
 from botorch.models.transforms.input import InputPerturbation
 from botorch.posteriors.posterior_list import PosteriorList
 from botorch.posteriors.transformed import TransformedPosterior
+from botorch.sampling.index_sampler import IndexSampler
 from botorch.sampling.list_sampler import ListSampler
 from botorch.sampling.normal import IIDNormalSampler, SobolQMCNormalSampler
 from botorch.utils.low_rank import sample_cached_cholesky
@@ -849,20 +850,34 @@ class TestQNoisyExpectedHypervolumeImprovement(BotorchTestCase):
         X_baseline = torch.tensor([[0.2, 0.8], [0.8, 0.2]], **tkwargs)
         pending = torch.tensor([[0.3, 0.7], [0.5, 0.5], [0.7, 0.3]], **tkwargs)
 
-        for acqf_class in (
+        acqf_classes = (
             qNoisyExpectedHypervolumeImprovement,
             qLogNoisyExpectedHypervolumeImprovement,
-        ):
-            with self.subTest(acqf_class=acqf_class.__name__), catch_warnings():
+        )
+        for acqf_class, m in product(acqf_classes, (2, 3)):
+            with (
+                self.subTest(acqf_class=acqf_class.__name__, num_objectives=m),
+                catch_warnings(),
+            ):
                 simplefilter("ignore", category=NumericsWarning)
+                model = GenericDeterministicModel(
+                    f=lambda X, m=m: torch.cat([X, X[..., : m - 2]], dim=-1),
+                    num_outputs=m,
+                )
                 kwargs = {
-                    "model": GenericDeterministicModel(f=lambda x: x, num_outputs=2),
-                    "ref_point": [0.0, 0.0],
+                    "model": model,
+                    "ref_point": [0.0] * m,
                     "X_baseline": X_baseline,
                     "cache_pending": True,
                     "max_iep": 1,
                     "cache_root": False,
                 }
+                if m == 3:
+                    # Cross the 16-front chunk boundary on the constrained path.
+                    kwargs["sampler"] = IndexSampler(
+                        sample_shape=torch.Size([17]), seed=0
+                    )
+                    kwargs["constraints"] = [lambda Y: Y[..., 0] - 0.6]
                 acqf = acqf_class(**kwargs)
                 acqf.set_X_pending(pending[:1])
                 self.assertTrue(torch.equal(acqf.X_baseline, X_baseline))
@@ -882,6 +897,14 @@ class TestQNoisyExpectedHypervolumeImprovement(BotorchTestCase):
                     acqf.cell_upper_bounds, fresh_acqf.cell_upper_bounds
                 )
                 self.assertAllClose(acqf._prev_nehvi, fresh_acqf._prev_nehvi)
+                if m == 3:
+                    expected = model(X=cached_baseline[[0, 2, 3]])
+                    self.assertEqual(len(acqf.partitioning.pareto_Y), 17)
+                    for front in acqf.partitioning.pareto_Y:
+                        self.assertAllClose(front, expected)
+
+                acqf.set_X_pending(X_pending=None)
+                self.assertTrue(torch.equal(acqf.X_baseline, X_baseline))
 
     def test_nonincremental_nehvi_dynamic_pending_replacement(self) -> None:
         tkwargs = {"device": self.device, "dtype": torch.double}

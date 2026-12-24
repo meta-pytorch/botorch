@@ -280,8 +280,7 @@ def map_subsets(
         >>> subsets = find_subsets(feature_indices)
         >>> # ``subsets`` is ``[{1, 2}, {3, 4}, {5}]``.
         >>> map_subsets(subsets, feature_indices)
-        >>> # Should produce ``{(1, 2): [0, 1], (3, 4): [0], (5): [1]}``
-        >>> # and ``[[1, 1, 0], [1, 0, 1]]``.
+        ({(1, 2): [0, 1], (3, 4): [0], (5,): [1]}, [[1, 1, 0], [1, 0, 1]])
     """
     feature_index_map = {
         tuple(s): [
