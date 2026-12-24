@@ -243,6 +243,44 @@ class Model(Module, ABC):
             self.set_train_data(self._original_train_inputs, strict=False)
             self._has_transformed_inputs = False
 
+    def _refresh_transformed_inputs(self) -> None:
+        r"""Recompute the transformed training inputs from the original ones."""
+        if hasattr(self, "input_transform") and self._has_transformed_inputs:
+            # The original inputs do not follow dtype and device changes of the model.
+            self._original_train_inputs = self._original_train_inputs.to(
+                self.train_inputs[0]
+            )
+            self._revert_to_original_inputs()
+            self._set_transformed_inputs()
+
+    def load_state_dict(
+        self,
+        state_dict: Mapping[str, Any],
+        strict: bool = True,
+        assign: bool = False,
+    ) -> Any:
+        r"""Load the model state and recompute the transformed training inputs.
+
+        In ``eval`` mode, the model holds training inputs that were transformed with
+        the previous state of the input transform. They are recomputed from the
+        original training inputs after loading the new state.
+
+        Args:
+            state_dict: A dict containing the state of the model.
+            strict: A boolean indicating whether to strictly enforce that the keys
+                in ``state_dict`` match those of the model.
+            assign: See ``torch.nn.Module.load_state_dict``.
+
+        Returns:
+            The missing and unexpected keys, as in
+            ``torch.nn.Module.load_state_dict``.
+        """
+        result = super().load_state_dict(
+            state_dict=state_dict, strict=strict, assign=assign
+        )
+        self._refresh_transformed_inputs()
+        return result
+
     def eval(self) -> Self:
         r"""Puts the model in ``eval`` mode and sets the transformed inputs."""
         self._set_transformed_inputs()
