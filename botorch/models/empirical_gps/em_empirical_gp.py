@@ -810,7 +810,7 @@ class EMEmpiricalGaussianProcess(ExactGP, GPyTorchModel):
             model = EMEmpiricalGaussianProcess(
                 train_X=train_X, train_Y=train_Y, em_prior=em_prior
             )
-            posterior = model(test_X)
+            posterior = model.posterior(test_X)
 
     **Transforms are not yet supported** in this implementation. Do not use
     input_transform or outcome_transform with this model.
@@ -1577,7 +1577,13 @@ class EMEmpiricalMarginalLogLikelihood(MarginalLogLikelihood):
     Compatible with BoTorch's fit_gpytorch_mll.
 
     Example:
-        >>> model = EMEmpiricalGaussianProcess(...)
+        >>> model = EMEmpiricalGaussianProcess(
+        ...     train_X=train_X,
+        ...     train_Y=train_Y,
+        ...     datasets=datasets,
+        ...     mean_module=mean_module,
+        ...     covar_module=covar_module,
+        ... )
         >>> mll = EMEmpiricalMarginalLogLikelihood(model.likelihood, model)
         >>> output = model(train_X)
         >>> loss = -mll(output, train_Y)
@@ -1718,7 +1724,7 @@ def build_shared_gp_model_list(
         ... )
         >>>
         >>> # Optimize hyperparameters using fit_gpytorch_mll
-        >>> fit_gpytorch_mll(mll)
+        >>> _ = fit_gpytorch_mll(mll)
         >>>
         >>> # The shared modules now have optimized parameters
         >>> print(kernel.base_kernel.lengthscale)

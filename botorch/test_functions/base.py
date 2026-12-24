@@ -436,6 +436,7 @@ def constant_outlier_generator(
     ``OutlierGenerator`` protocol.
 
     Example:
+        >>> from functools import partial
         >>> generator = partial(constant_outlier_generator, constant=1.0)
 
     Args:

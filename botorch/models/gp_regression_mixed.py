@@ -48,12 +48,16 @@ class MixedSingleTaskGP(SingleTaskGP):
 
     Example:
         >>> train_X = torch.cat(
-                [torch.rand(20, 2), torch.randint(3, (20, 1))], dim=-1)
-            )
+        ...     [
+        ...         torch.rand(20, 2, dtype=torch.double),
+        ...         torch.randint(3, (20, 1), dtype=torch.double),
+        ...     ],
+        ...     dim=-1,
+        ... )
         >>> train_Y = (
-                torch.sin(train_X[..., :-1]).sum(dim=1, keepdim=True)
-                + train_X[..., -1:]
-            )
+        ...     torch.sin(train_X[..., :-1]).sum(dim=1, keepdim=True)
+        ...     + train_X[..., -1:]
+        ... )
         >>> model = MixedSingleTaskGP(train_X, train_Y, cat_dims=[-1])
     """
 

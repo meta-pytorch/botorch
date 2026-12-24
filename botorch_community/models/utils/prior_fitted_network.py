@@ -8,26 +8,11 @@ import gzip
 import io
 import os
 from enum import Enum
-
-from botorch.logging import logger
-
-try:
-    import requests
-except ImportError:  # pragma: no cover
-    raise ImportError(
-        "The `requests` library is required to run `download_model`. "
-        "You can install it using pip: `pip install requests`"
-    )
-
-try:
-    import pfns4bo  # noqa: F401
-except ImportError:  # pragma: no cover
-    logger.warning(
-        "pfns4bo is not installed, unable to automatically download PFN model."
-    )
+from typing import BinaryIO
 
 import torch
 import torch.nn as nn
+from botorch.logging import logger
 
 
 class ModelPaths(Enum):
@@ -43,12 +28,30 @@ class ModelPaths(Enum):
     )
 
 
+def _load_checkpoint(source: str | BinaryIO, *, legacy: bool) -> nn.Module:
+    try:
+        if legacy:
+            # The legacy checkpoints pickle concrete classes from this package.
+            import pfns4bo  # noqa: F401
+
+        return torch.load(source, weights_only=False, map_location=torch.device("cpu"))
+    except ModuleNotFoundError as exc:
+        if exc.name != "pfns4bo":
+            raise
+        raise ImportError(
+            "This pretrained PFN requires the `pfns4bo` package from "
+            "https://github.com/automl/PFNs4BO."
+        ) from exc
+
+
 def download_model(
     model_path: str | ModelPaths,
     proxies: dict[str, str] | None = None,
     cache_dir: str | None = None,
 ) -> nn.Module:
-    """Download and load PFN model weights from a URL.
+    """Download and load a trusted PFN model from a URL.
+
+    This uses ``weights_only=False``; only load checkpoints from trusted sources.
 
     Args:
         model_path: A string representing the URL of the model to load or a ModelPaths
@@ -63,28 +66,35 @@ def download_model(
     """
     if isinstance(model_path, ModelPaths):
         model_path = model_path.value
+    legacy = model_path in {path.value for path in ModelPaths}
 
     cache_dir = cache_dir if cache_dir is not None else "/tmp/botorch_pfn_models"
     os.makedirs(cache_dir, exist_ok=True)
     cache_path = os.path.join(cache_dir, model_path.split("/")[-1])
 
     if not os.path.exists(cache_path):
-        # Download the model weights
+        # Keep requests optional for callers who use a cached or preloaded model.
+        try:
+            import requests
+        except ModuleNotFoundError as exc:
+            if exc.name != "requests":
+                raise
+            raise ImportError(
+                "Downloading PFN models requires `pip install requests`."
+            ) from exc
+
         response = requests.get(model_path, proxies=proxies or None)
         response.raise_for_status()
 
         # Decompress the gzipped model weights
         with gzip.GzipFile(fileobj=io.BytesIO(response.content)) as gz:
-            model = torch.load(gz, weights_only=False, map_location=torch.device("cpu"))
+            model = _load_checkpoint(gz, legacy=legacy)
 
         # Save the model to cache
         torch.save(model, cache_path)
         logger.debug("Model file saved at: ", cache_path)
     else:
-        # Load the model from cache
-        model = torch.load(
-            cache_path, weights_only=False, map_location=torch.device("cpu")
-        )
+        model = _load_checkpoint(cache_path, legacy=legacy)
         logger.debug("Model file loaded from cache: ", cache_path)
 
     return model
