@@ -30,6 +30,7 @@ from gpytorch.distributions import MultitaskMultivariateNormal, MultivariateNorm
 from gpytorch.settings import min_variance
 from linear_operator.operators import (
     BlockDiagLinearOperator,
+    BlockInterleavedLinearOperator,
     DenseLinearOperator,
     DiagLinearOperator,
 )
@@ -1204,3 +1205,57 @@ class TestOutcomeTransforms(BotorchTestCase):
                     tf_subset.train()
                     Y_tf_subset, _ = tf_subset(Y[..., idcs])
                     self.assertAllClose(Y_tf_subset, Y_tf[..., idcs])
+
+    def test_standardize_untransform_posterior_preserves_blocks(self) -> None:
+        q, m = 3, 2
+        for dtype, batch_shape, interleaved in itertools.product(
+            (torch.float, torch.double),
+            (torch.Size(), torch.Size([4])),
+            (True, False),
+        ):
+            tkwargs = {"device": self.device, "dtype": dtype}
+            tf = Standardize(m=m)
+            tf(torch.randn(10, m, **tkwargs) * torch.tensor([0.5, 3.0], **tkwargs))
+            tf.eval()
+            a = torch.rand(*batch_shape, m, q, q, **tkwargs)
+            blocks = a @ a.mT + torch.eye(q, **tkwargs)
+            block_class = (
+                BlockInterleavedLinearOperator
+                if interleaved
+                else BlockDiagLinearOperator
+            )
+            covar = block_class(DenseLinearOperator(blocks))
+            mean = torch.rand(*batch_shape, q, m, **tkwargs)
+            posterior = GPyTorchPosterior(
+                MultitaskMultivariateNormal(mean, covar, interleaved=interleaved)
+            )
+            posterior_tf = tf.untransform_posterior(posterior)
+            covar_tf = posterior_tf.distribution.lazy_covariance_matrix
+            self.assertIsInstance(covar_tf, block_class)
+            scales = (
+                tf.stdvs.repeat(1, q)
+                if interleaved
+                else tf.stdvs.repeat_interleave(q, dim=-1)
+            )
+            expected = scales.mT * covar.to_dense() * scales
+            self.assertAllClose(covar_tf.to_dense(), expected, rtol=1e-4)
+            self.assertAllClose(posterior_tf.mean, tf.means + tf.stdvs * mean)
+            self.assertAllClose(
+                posterior_tf.variance,
+                tf.stdvs.square() * blocks.diagonal(dim1=-1, dim2=-2).mT,
+                rtol=1e-4,
+            )
+
+            # A block operator whose layout does not match that of the distribution
+            # has correlated outputs, so that its blocks cannot be rescaled.
+            posterior = GPyTorchPosterior(
+                MultitaskMultivariateNormal(mean, covar, interleaved=not interleaved)
+            )
+            scales = (
+                tf.stdvs.repeat_interleave(q, dim=-1)
+                if interleaved
+                else tf.stdvs.repeat(1, q)
+            )
+            expected = scales.mT * covar.to_dense() * scales
+            covar_tf = tf.untransform_posterior(posterior).distribution
+            self.assertAllClose(covar_tf.covariance_matrix, expected, rtol=1e-4)

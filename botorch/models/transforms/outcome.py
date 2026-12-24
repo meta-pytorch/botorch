@@ -38,6 +38,8 @@ from botorch.posteriors import GPyTorchPosterior, Posterior, TransformedPosterio
 from botorch.posteriors.fully_bayesian import GaussianMixturePosterior
 from botorch.utils.transforms import normalize_indices
 from linear_operator.operators import (
+    BlockDiagLinearOperator,
+    BlockInterleavedLinearOperator,
     CholLinearOperator,
     DiagLinearOperator,
     TriangularLinearOperator,
@@ -481,12 +483,16 @@ class Standardize(OutcomeTransform):
         offset, scale_fac, _ = self._get_per_input_means_stdvs(
             X=X, include_stdvs_sq=False
         )
+        # Scales of the independent outputs, if they do not depend on the inputs.
+        output_scale_fac = None
         if not posterior._is_mt:
             mean_tf = offset.squeeze(-1) + scale_fac.squeeze(-1) * mvn.mean
             scale_fac = scale_fac.squeeze(-1).expand_as(mean_tf)
         else:
             mean_tf = offset + scale_fac * mvn.mean
             reps = mean_tf.shape[-2:].numel() // scale_fac.size(-1)
+            if scale_fac.shape[-2:] == (1, mvn.event_shape[-1]):
+                output_scale_fac = scale_fac.squeeze(-2)
             scale_fac = scale_fac.squeeze(-2)
             if mvn._interleaved:
                 scale_fac = scale_fac.repeat(*[1 for _ in scale_fac.shape[:-1]], reps)
@@ -503,9 +509,27 @@ class Standardize(OutcomeTransform):
             )
         else:
             lcv = mvn.lazy_covariance_matrix
-            scale_fac = scale_fac.expand(lcv.shape[:-1])
-            scale_mat = DiagLinearOperator(scale_fac)
-            covar_tf = scale_mat @ lcv @ scale_mat
+            if (
+                output_scale_fac is not None
+                and isinstance(
+                    lcv,
+                    BlockInterleavedLinearOperator
+                    if mvn._interleaved
+                    else BlockDiagLinearOperator,
+                )
+                and lcv.num_blocks == output_scale_fac.size(-1)
+            ):
+                # The outputs are independent and each has a constant scale. Scale
+                # the block of each output to preserve the block structure, so that
+                # downstream operations (e.g. the Cholesky decomposition used for
+                # sampling) act on ``m`` matrices of size ``q x q`` rather than on
+                # one matrix of size ``mq x mq``.
+                block_scale = output_scale_fac.square()[..., None, None]
+                covar_tf = lcv.__class__(lcv.base_linear_op * block_scale)
+            else:
+                scale_fac = scale_fac.expand(lcv.shape[:-1])
+                scale_mat = DiagLinearOperator(scale_fac)
+                covar_tf = scale_mat @ lcv @ scale_mat
 
         kwargs = {"interleaved": mvn._interleaved} if posterior._is_mt else {}
         mvn_tf = mvn.__class__(mean=mean_tf, covariance_matrix=covar_tf, **kwargs)
