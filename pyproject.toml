@@ -26,6 +26,7 @@ dependencies = [
     "gpytorch>=1.15.2",
     "linear_operator>=0.6.2",
     "torch>=2.4",
+    "numpy",
     "scipy",
     "multipledispatch",
     "threadpoolctl",
