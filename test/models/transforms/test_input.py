@@ -81,6 +81,18 @@ class NotSoAbstractInputTransform(InputTransform, Module):
 
 
 class TestInputTransforms(BotorchTestCase):
+    def test_load_state_dict_without_encoder_modules(self) -> None:
+        # Older checkpoints do not contain the encoder modules.
+        encoder = torch.nn.Embedding(3, 2, device=self.device)
+        weight = encoder.weight.detach().clone()
+        tf = NumericToCategoricalEncoding(
+            dim=2, categorical_features={1: 2}, encoders={1: encoder}
+        )
+        tf.load_state_dict({})
+        self.assertTrue(torch.equal(encoder.weight, weight))
+        with self.assertRaisesRegex(RuntimeError, "Unexpected key"):
+            tf.load_state_dict({"_encoder_modules.2.weight": weight})
+
     def test_abstract_base_input_transform(self) -> None:
         with self.assertRaises(TypeError):
             InputTransform()

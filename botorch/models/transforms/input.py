@@ -1763,6 +1763,19 @@ class NumericToCategoricalEncoding(InputTransform):
                 )
                 offset += card - 1  # adjust offset for next categorical feature
 
+    def _load_from_state_dict(
+        self, state_dict: dict[str, Any], prefix: str, *args: Any, **kwargs: Any
+    ) -> None:
+        # Checkpoints of older versions do not contain the encoder modules. Keep
+        # the current values in this case.
+        if not any(key.startswith(prefix + "_encoder_modules.") for key in state_dict):
+            for key, value in {
+                f"_encoder_modules.{k}": v
+                for k, v in self._encoder_modules.state_dict().items()
+            }.items():
+                state_dict[prefix + key] = value
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+
     def transform(self, X: Tensor) -> Tensor:
         r"""Transform the categorical inputs into a vector representation.
 
