@@ -1242,6 +1242,17 @@ class EMEmpiricalGaussianProcess(ExactGP, GPyTorchModel):
                 )
         return self._parametric_prior_cache
 
+    def _load_from_state_dict(
+        self, state_dict: dict[str, Any], prefix: str, *args: Any, **kwargs: Any
+    ) -> None:
+        # Checkpoints of older versions do not contain the learned prior. Keep the
+        # current prior in this case.
+        names = ("_mu_inducing", "_Sigma_inducing")
+        if not any(prefix + name in state_dict for name in names):
+            for name in names:
+                state_dict[prefix + name] = getattr(self, name)
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+
     def _clear_cache(self) -> None:
         """Clear the eval-mode caches (called by GPyTorch, see ``gpytorch.Module``)."""
         super()._clear_cache()

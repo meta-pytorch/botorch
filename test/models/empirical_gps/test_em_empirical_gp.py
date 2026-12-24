@@ -2314,6 +2314,24 @@ class TestEMModelState(BotorchTestCase):
             num_em_iterations=3,
         )
 
+    def test_load_state_dict_without_learned_prior(self) -> None:
+        # Older checkpoints do not contain the learned prior.
+        x = torch.linspace(0, 1, 6, device=self.device).unsqueeze(-1)
+        datasets = [ExperimentDataset(X=x, Y=torch.sin(6 * x) + i) for i in range(3)]
+        model = EMEmpiricalGaussianProcess(
+            x[:3],
+            datasets[0].Y[:3],
+            datasets=datasets,
+            mean_module=ConstantMean(),
+            covar_module=ScaleKernel(RBFKernel()),
+            inducing_points=x,
+        )
+        state_dict = model.state_dict()
+        mu = state_dict.pop("_mu_inducing").clone()
+        del state_dict["_Sigma_inducing"]
+        model.load_state_dict(state_dict)
+        self.assertTrue(torch.equal(model._mu_inducing, mu))
+
     def test_state_dict_round_trip(self) -> None:
         tkwargs = {"device": self.device, "dtype": torch.double}
         model = self._model(tkwargs)
