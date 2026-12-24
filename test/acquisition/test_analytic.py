@@ -947,11 +947,29 @@ class TestUpperConfidenceBound(BotorchTestCase):
             mm = MockModel(MockPosterior(mean=mean, variance=variance))
             X = torch.empty(1, 1, 1, device=self.device, dtype=dtype)
 
-            acqf = UpperConfidenceBound(model=mm, beta=1.0)
-            ucb = acqf(X)
-            # mean + sqrt(beta)*std = 0.5 + 1.0*1.0 = 1.5
-            ucb_expected = torch.tensor(1.5, device=self.device, dtype=dtype)
-            self.assertAllClose(ucb, ucb_expected)
+            for beta, expected in ((0.0, 0.5), (1.0, 1.5)):
+                with self.subTest(dtype=dtype, beta=beta):
+                    acqf = UpperConfidenceBound(model=mm, beta=beta)
+                    ucb_expected = torch.tensor(
+                        expected, device=self.device, dtype=dtype
+                    )
+                    self.assertAllClose(acqf(X), ucb_expected)
+
+    def test_invalid_beta(self) -> None:
+        model = MockModel(MockPosterior(mean=torch.zeros(1, 1, device=self.device)))
+        for beta in (
+            -1.0,
+            -1e-50,
+            torch.tensor([0.0, -1.0], device=self.device),
+            float("nan"),
+        ):
+            with (
+                self.subTest(beta=beta),
+                self.assertRaisesRegex(
+                    ValueError, r"`beta` must be non-negative.*qLowerConfidenceBound"
+                ),
+            ):
+                UpperConfidenceBound(model=model, beta=beta)
 
 
 class TestqAnalyticProbabilityOfImprovement(BotorchTestCase):

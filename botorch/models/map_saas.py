@@ -138,8 +138,8 @@ def add_saas_prior(
     that relies on inference with NUTS.
 
     Example:
-        >>> matern_kernel = MaternKernel(...)
-        >>> add_saas_prior(matern_kernel, tau=None)  # Add a SAAS prior
+        >>> matern_kernel = MaternKernel(ard_num_dims=3)
+        >>> matern_kernel = add_saas_prior(matern_kernel, tau=None)  # Add a SAAS prior
 
     Args:
         base_kernel: Base kernel that has a lengthscale and uses ARD.

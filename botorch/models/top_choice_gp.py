@@ -93,7 +93,7 @@ class VariationalTopChoiceGP(GPyTorchModel, ApproximateGP):
         >>> comparisons = torch.tensor([[0, 1, 2], [3, 4, 5], [6, 7, 8]])
         >>> model = VariationalTopChoiceGP(datapoints, comparisons)
         >>> mll = TopChoiceVariationalELBO(model.likelihood, model)
-        >>> fit_gpytorch_mll(mll)
+        >>> _ = fit_gpytorch_mll(mll)
     """
 
     _num_outputs: int = 1

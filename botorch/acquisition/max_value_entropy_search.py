@@ -458,7 +458,9 @@ class qLowerBoundMaxValueEntropy(MaxValueBase):
         >>> candidate_set = torch.rand(1000, bounds.size(1))
         >>> candidate_set = bounds[0] + (bounds[1] - bounds[0]) * candidate_set
         >>> qGIBBON = qLowerBoundMaxValueEntropy(model, candidate_set)
-        >>> candidates, _ = optimize_acqf(qGIBBON, bounds, q=5)
+        >>> candidates, _ = optimize_acqf(
+        ...     qGIBBON, bounds, q=5, num_restarts=10, raw_samples=512, sequential=True
+        ... )
     """
 
     def __init__(

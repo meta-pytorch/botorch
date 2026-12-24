@@ -61,8 +61,9 @@ class AugmentedUpperConfidenceBound(UpperConfidenceBound):
 
         Args:
             model: A fitted single-outcome Augmented GP model.
-            beta: Either a scalar or a one-dim tensor with ``b`` elements (batch mode)
-                representing the trade-off parameter between mean and covariance
+            beta: A non-negative scalar or a one-dim tensor of ``b`` non-negative
+                elements (batch mode), controlling the trade-off between the
+                posterior mean and standard deviation.
             cost: A dictionary containing the cost of querying each source.
             best_f: Either a scalar or a ``b``-dim Tensor (batch mode) representing
                 the best function value observed so far (assumed noiseless).

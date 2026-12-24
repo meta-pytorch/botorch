@@ -192,6 +192,32 @@ class TestConstraintUtils(BotorchTestCase):
                             model=mm,
                         )
 
+    def test_compute_best_feasible_objective_probability_constraint(self):
+        for dtype in (torch.float, torch.double):
+            tkwargs = {"dtype": dtype, "device": self.device}
+            # outputs: objective, probability of feasibility
+            samples = torch.tensor(
+                [[[1.0, 0.9], [3.0, 0.1], [2.0, 0.6]]], **tkwargs
+            )  # 1 x 3 x 2
+            obj = samples[..., 0]
+            constraints = [lambda Y: Y[..., 1]]
+            best_f = compute_best_feasible_objective(
+                samples=samples,
+                obj=obj,
+                constraints=constraints,
+                fat=[None],
+            )
+            self.assertAllClose(best_f, torch.tensor([2.0], **tkwargs))
+            # without ``fat=None``, no point counts as feasible
+            infeasible_obj = torch.tensor(-10.0, **tkwargs)
+            best_f = compute_best_feasible_objective(
+                samples=samples,
+                obj=obj,
+                constraints=constraints,
+                infeasible_obj=infeasible_obj,
+            )
+            self.assertAllClose(best_f, torch.tensor([-10.0], **tkwargs))
+
     def test_get_infeasible_cost(self):
         for dtype in (torch.float, torch.double):
             tkwargs = {"dtype": dtype, "device": self.device}
@@ -227,6 +253,23 @@ class TestConstraintUtils(BotorchTestCase):
             mm = MockModel(MockPosterior(mean=means, variance=variances))
             M4 = get_infeasible_cost(X=X, model=mm)
             self.assertAllClose(M4, torch.tensor([1.0], **tkwargs))
+
+    def test_get_infeasible_cost_with_learned_objective(self) -> None:
+        """Return a single utility cost for an unbatched outcome posterior."""
+        X = torch.linspace(0, 1, 5, device=self.device, dtype=torch.double).unsqueeze(
+            -1
+        )
+        outcome_model = MockModel(
+            MockPosterior(mean=X, variance=torch.full_like(X, 0.01))
+        )
+        preference_model = SingleTaskGP(train_X=X, train_Y=X - 2.0)
+        cost = get_infeasible_cost(
+            X=X,
+            model=outcome_model,
+            objective=LearnedObjective(pref_model=preference_model, seed=0),
+        )
+        self.assertEqual(cost.shape, torch.Size([1]))
+        self.assertGreater(cost.item(), 0)
 
 
 class TestPruneInferiorPoints(BotorchTestCase):
@@ -308,6 +351,51 @@ class TestPruneInferiorPoints(BotorchTestCase):
                 constraints=constraints,
             )
             self.assertTrue(torch.equal(X_pruned, X[[-1]]))
+
+    def test_prune_inferior_points_probability_constraint(self):
+        for dtype in (torch.float, torch.double):
+            tkwargs = {"dtype": dtype, "device": self.device}
+            X = torch.rand(3, 2, **tkwargs)
+            objective = GenericMCObjective(objective=lambda Y, X: Y[..., 0])
+            constraints = [lambda Y: Y[..., 1]]
+            # outputs: objective, probability of feasibility; only the last point
+            # is feasible and it has the worst objective value
+            samples = torch.tensor([[1.0, 0.1], [0.0, 0.2], [-1.0, 0.8]], **tkwargs)
+            mm = MockModel(MockPosterior(samples=samples))
+            X_pruned = prune_inferior_points(
+                model=mm,
+                X=X,
+                objective=objective,
+                constraints=constraints,
+                fat=[None],
+            )
+            self.assertTrue(torch.equal(X_pruned, X[[-1]]))
+            # if no point is feasible, the most probably feasible one is kept
+            samples = torch.tensor([[1.0, 0.1], [0.0, 0.4], [-1.0, 0.2]], **tkwargs)
+            mm = MockModel(MockPosterior(samples=samples))
+            X_pruned = prune_inferior_points(
+                model=mm,
+                X=X,
+                objective=objective,
+                constraints=constraints,
+                fat=[None],
+            )
+            self.assertTrue(torch.equal(X_pruned, X[[1]]))
+
+    def test_prune_inferior_points_with_augmented_objective_samples(self) -> None:
+        """Apply each outcome sample's feasibility mask to its utility draws."""
+        X = torch.tensor([[0.0], [1.0]], device=self.device)
+        samples = torch.tensor([[2.0, 1.0], [1.0, -1.0]], device=self.device)
+        model = MockModel(MockPosterior(samples=samples))
+        objective = GenericMCObjective(objective=lambda Y, X: Y[..., 0].repeat(2, 1))
+
+        pruned = prune_inferior_points(
+            model=model,
+            X=X,
+            objective=objective,
+            constraints=[lambda Y: Y[..., 1]],
+        )
+        self.assertAllClose(pruned, X[1:])
 
 
 class TestFidelityUtils(BotorchTestCase):

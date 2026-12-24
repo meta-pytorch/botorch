@@ -215,11 +215,13 @@ class MultiTaskGP(ExactGP, MultiTaskGPyTorchModel, FantasizeMixin):
                 will be mapped to the first output_task if supplied.
 
         Example:
-            >>> X1, X2 = torch.rand(10, 2), torch.rand(20, 2)
-            >>> i1, i2 = torch.zeros(10, 1), torch.ones(20, 1)
+            >>> X1 = torch.rand(10, 2, dtype=torch.double)
+            >>> X2 = torch.rand(20, 2, dtype=torch.double)
+            >>> i1 = torch.zeros(10, 1, dtype=torch.double)
+            >>> i2 = torch.ones(20, 1, dtype=torch.double)
             >>> train_X = torch.cat([
-            >>>     torch.cat([X1, i1], -1), torch.cat([X2, i2], -1),
-            >>> ])
+            ...     torch.cat([X1, i1], -1), torch.cat([X2, i2], -1),
+            ... ])
             >>> train_Y = torch.cat([f1(X1), f2(X2)]).unsqueeze(-1)
             >>> model = MultiTaskGP(train_X, train_Y, task_feature=-1)
         """
@@ -622,8 +624,8 @@ class KroneckerMultiTaskGP(ExactGP, GPyTorchModel, FantasizeMixin):
     whole ``(n_i * n_f) x (n_i * n_f)`` covariance matrix.
 
     Example:
-        >>> train_X = torch.rand(10, 2)
-        >>> train_Y = torch.cat([f_1(X), f_2(X)], dim=-1)
+        >>> train_X = torch.rand(10, 2, dtype=torch.double)
+        >>> train_Y = torch.cat([f_1(train_X), f_2(train_X)], dim=-1)
         >>> model = KroneckerMultiTaskGP(train_X, train_Y)
     """
 

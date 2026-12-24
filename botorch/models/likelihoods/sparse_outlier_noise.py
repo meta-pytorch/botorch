@@ -50,19 +50,21 @@ class SparseOutlierGaussianLikelihood(_GaussianLikelihoodBase):
 
         Example:
             >>> base_noise = HomoskedasticNoise(
-            >>>    noise_constraint=NonTransformedInterval(
-            >>>        1e-5, 1e-1, initial_value=1e-3
-            >>>    )
-            >>> )
+            ...     noise_constraint=NonTransformedInterval(
+            ...         1e-5, 1e-1, initial_value=1e-3
+            ...     )
+            ... )
             >>> likelihood = SparseOutlierGaussianLikelihood(
-            >>>    base_noise=base_noise,
-            >>>    dim=X.shape[0],
-            >>> )
+            ...     base_noise=base_noise,
+            ...     dim=X.shape[0],
+            ... )
             >>> model = SingleTaskGP(train_X=X, train_Y=Y, likelihood=likelihood)
             >>> mll = ExactMarginalLogLikelihood(model.likelihood, model)
             >>> # NOTE: ``likelihood.noise_covar`` is the ``RelevancePursuitMixin``
             >>> sparse_module = likelihood.noise_covar
-            >>> backward_relevance_pursuit(sparse_module, mll)
+            >>> sparse_module, model_trace = backward_relevance_pursuit(
+            ...     sparse_module, mll
+            ... )
 
         Args:
             base_noise: The base noise model.
@@ -138,19 +140,21 @@ class SparseOutlierNoise(Noise, RelevancePursuitMixin):
 
         Example:
             >>> base_noise = HomoskedasticNoise(
-            >>>    noise_constraint=NonTransformedInterval(
-            >>>        1e-5, 1e-1, initial_value=1e-3
-            >>>    )
-            >>> )
+            ...     noise_constraint=NonTransformedInterval(
+            ...         1e-5, 1e-1, initial_value=1e-3
+            ...     )
+            ... )
             >>> likelihood = SparseOutlierGaussianLikelihood(
-            >>>    base_noise=base_noise,
-            >>>    dim=X.shape[0],
-            >>> )
+            ...     base_noise=base_noise,
+            ...     dim=X.shape[0],
+            ... )
             >>> model = SingleTaskGP(train_X=X, train_Y=Y, likelihood=likelihood)
             >>> mll = ExactMarginalLogLikelihood(model.likelihood, model)
             >>> # NOTE: ``likelihood.noise_covar`` is the ``SparseOutlierNoise``
             >>> sparse_module = likelihood.noise_covar
-            >>> backward_relevance_pursuit(sparse_module, mll)
+            >>> sparse_module, model_trace = backward_relevance_pursuit(
+            ...     sparse_module, mll
+            ... )
 
         Args:
             base_noise: The base noise model.

@@ -310,13 +310,14 @@ class PenalizedMCObjective(GenericMCObjective):
 
     Example:
         >>> regularization_parameter = 0.01
-        >>> init_point = torch.zeros(3) # assume data dim is 3
-        >>> objective = lambda Y, X: torch.sqrt(Y).sum(dim=-1)
+        >>> init_point = torch.zeros(3, dtype=torch.double)  # assume data dim is 3
+        >>> objective = lambda Y, X: torch.sqrt(Y.clamp_min(0)).sum(dim=-1)
         >>> l1_penalty_objective = L1PenaltyObjective(init_point=init_point)
         >>> l1_penalized_objective = PenalizedMCObjective(
-                objective, l1_penalty_objective, regularization_parameter
-            )
+        ...     objective, l1_penalty_objective, regularization_parameter
+        ... )
         >>> samples = sampler(posterior)
+        >>> penalized_obj = l1_penalized_objective(samples, test_X)
     """
 
     def __init__(

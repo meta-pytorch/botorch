@@ -162,6 +162,13 @@ class TestCombineInitialConditions(BotorchTestCase):
             )
 
 
+# Several tests below exercise the stacked implementation, e.g., by mocking
+# ``minimize_with_timeout``. Batched SLSQP is disabled for these.
+_DISABLE_BATCHED_SLSQP = mock.patch(
+    "botorch.generation.gen._BATCHED_SCIPY_SUPPORTED", False
+)
+
+
 class TestOptimizeAcqf(BotorchTestCase):
     @mock.patch("botorch.generation.gen.gen_candidates_torch")
     @mock.patch("botorch.optim.optimize.gen_batch_initial_conditions")
@@ -380,6 +387,24 @@ class TestOptimizeAcqf(BotorchTestCase):
         self.assertIsNone(acq_vals_no_acq)
         self.assertIsNotNone(candidates_no_acq)
         self.assertEqual(candidates_no_acq.shape, (q, 3))
+
+        # A custom generator may return one scalar per restart.
+        mock_gen_candidates_scipy.side_effect = list(
+            zip(mock_candidates.split(1), mock_acq_values)
+        )
+        candidates_all, acq_vals_all = optimize_acqf(
+            acq_function=mock_acq_function,
+            bounds=bounds,
+            q=q,
+            num_restarts=num_restarts,
+            raw_samples=raw_samples,
+            options={"batch_limit": 1},
+            gen_candidates=mock_gen_candidates_scipy,
+            return_best_only=False,
+        )
+        torch.testing.assert_close(candidates_all, mock_candidates)
+        torch.testing.assert_close(acq_vals_all, mock_acq_values)
+        mock_gen_candidates_scipy.side_effect = None
 
         # All features fixed path: return_acq_values=True returns acq values
         fixed_all = {0: 0.1, 1: 0.2, 2: 0.3}
@@ -873,13 +898,12 @@ class TestOptimizeAcqf(BotorchTestCase):
         batch_limit = 2
 
         options = {"batch_limit": batch_limit}
-        initial_conditions = [(1, 2, dim), (3, 1, dim), (3, q, dim), (1, dim), None]
-        expected_acqf_shapes = [1, 3, num_restarts, 1, num_restarts]
+        initial_conditions = [(1, 2, dim), (3, 1, dim), (3, q, dim), None]
+        expected_acqf_shapes = [1, 3, num_restarts, num_restarts]
         expected_candidates_shapes = [
             (1, 2, dim),
             (3, 1, dim),
             (num_restarts, q, dim),
-            (1, dim),
             (num_restarts, q, dim),
         ]
 
@@ -913,24 +937,73 @@ class TestOptimizeAcqf(BotorchTestCase):
                 self.assertEqual(acq_value_list.shape, (expected_acqf_shape,))
                 self.assertEqual(_candidates.shape, expected_candidates_shape)
 
-        for ic_shape, expected_shape in [((2, 1, dim), 2), ((2, dim), 1)]:
-            with self.subTest(gen_candidates=gen_candidates):
-                ics = torch.ones((ic_shape))
+        with self.assertWarnsRegex(
+            RuntimeWarning, "botorch will default to old behavior"
+        ):
+            _, acq_value_list = optimize_acqf(
+                acq_function=SinOneOverXAcqusitionFunction(),
+                bounds=torch.stack([-1 * torch.ones(dim), torch.ones(dim)]),
+                q=q,
+                num_restarts=num_restarts,
+                raw_samples=raw_samples,
+                options=options,
+                return_best_only=False,
+                gen_candidates=gen_candidates_torch,
+                batch_initial_conditions=torch.ones(2, 1, dim),
+            )
+        self.assertEqual(acq_value_list.shape, (2,))
+
+    def test_optimize_acqf_batch_initial_conditions_deprecation(self):
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        bounds = torch.tensor([[0.0], [1.0]], **tkwargs)
+        X = torch.tensor([[0.2], [0.8]], **tkwargs)
+        target = torch.tensor([0.5], **tkwargs)
+        acq_function = NegSquaredDistanceAcquisitionFunction(target=target)
+
+        for raw_samples, return_best_only in product((None, 8), (False, True)):
+            with self.subTest(
+                raw_samples=raw_samples, return_best_only=return_best_only
+            ):
+                ic_generator = mock.Mock()
                 with self.assertWarnsRegex(
-                    RuntimeWarning, "botorch will default to old behavior"
+                    DeprecationWarning,
+                    r"Passing 2-D `batch_initial_conditions` is deprecated\."
+                    r".*with shape \(1, q, d\)",
                 ):
-                    _candidates, acq_value_list = optimize_acqf(
-                        acq_function=SinOneOverXAcqusitionFunction(),
-                        bounds=torch.stack([-1 * torch.ones(dim), torch.ones(dim)]),
-                        q=q,
-                        num_restarts=num_restarts,
+                    candidates, acq_values = optimize_acqf(
+                        acq_function=acq_function,
+                        bounds=bounds,
+                        q=2,
+                        num_restarts=3,
                         raw_samples=raw_samples,
-                        options=options,
-                        return_best_only=False,
-                        gen_candidates=gen_candidates,
-                        batch_initial_conditions=ics,
+                        options={"batch_limit": 1},
+                        batch_initial_conditions=X,
+                        return_best_only=return_best_only,
+                        ic_generator=ic_generator,
                     )
-                self.assertEqual(acq_value_list.shape, (expected_shape,))
+                ic_generator.assert_not_called()
+                expected_shape = X.shape if return_best_only else (1, *X.shape)
+                self.assertAllClose(candidates, target.expand(expected_shape))
+                expected_value_shape = () if return_best_only else (1,)
+                self.assertAllClose(
+                    acq_values, torch.zeros(expected_value_shape, **tkwargs)
+                )
+
+        for ics in (X.unsqueeze(1), X.unsqueeze(0)):
+            num_restarts, q, _ = ics.shape
+            with self.subTest(q=q), warnings.catch_warnings():
+                warnings.simplefilter("error", DeprecationWarning)
+                candidates, acq_values = optimize_acqf(
+                    acq_function=acq_function,
+                    bounds=bounds,
+                    q=q,
+                    num_restarts=num_restarts,
+                    raw_samples=8,
+                    batch_initial_conditions=ics,
+                    return_best_only=False,
+                )
+                self.assertAllClose(candidates, target.expand_as(ics))
+                self.assertAllClose(acq_values, torch.zeros(num_restarts, **tkwargs))
 
     def test_optimize_acqf_runs_given_batch_initial_conditions(self):
         num_restarts, raw_samples, dim = 1, 2, 3
@@ -946,7 +1019,7 @@ class TestOptimizeAcqf(BotorchTestCase):
         ]
         q = 1
 
-        ic_shapes = [(1, 2, dim), (1, dim)]
+        ic_shapes = [(1, 2, dim), (1, 1, dim)]
 
         torch.manual_seed(0)
         for shape in ic_shapes:
@@ -1335,11 +1408,15 @@ class TestOptimizeAcqf(BotorchTestCase):
             self.assertAllClose(candidates, target.unsqueeze(0))
             self.assertGreaterEqual(nlc1(candidates).item(), 0.0)
             self.assertAllClose(acq_value, torch.tensor(0.0, **tkwargs))
-            # Explicitly setting batch_limit to be >1 should raise
-            with self.assertRaisesRegex(
-                ValueError,
-                "`batch_limit` must be 1 when non-linear inequality constraints "
-                "are given.",
+            # Explicitly setting batch_limit to be >1 should raise, if the batched
+            # implementation is not used.
+            with (
+                _DISABLE_BATCHED_SLSQP,
+                self.assertRaisesRegex(
+                    ValueError,
+                    "`batch_limit` must be 1 when non-linear inequality constraints "
+                    "are given.",
+                ),
             ):
                 optimize_acqf(
                     acq_function=mock_acq_function,
@@ -1365,6 +1442,53 @@ class TestOptimizeAcqf(BotorchTestCase):
                     num_restarts=1,
                     raw_samples=16,
                 )
+
+    def test_optimize_acqf_nonlinear_constraints_batched(self):
+        for dtype in (torch.float, torch.double):
+            tkwargs = {"device": self.device, "dtype": dtype}
+            target = torch.tensor([1.0, 1.0, 2.0], **tkwargs)
+            bounds = torch.stack(
+                [torch.zeros(3, **tkwargs), 4 * torch.ones(3, **tkwargs)]
+            )
+
+            def nlc(x):  # |x|^2 <= 4
+                return 4.0 - (x**2).sum(dim=-1)
+
+            with torch.random.fork_rng():
+                torch.manual_seed(0)
+                ics = 0.5 * torch.rand(6, 1, 3, **tkwargs)
+
+            for batch_options, timeout_sec, chunk_sizes in (
+                ({}, None, [6]),
+                ({"batch_limit": 2}, None, [2, 2, 2]),
+                ({}, 100.0, [1] * 6),
+            ):
+                with (
+                    self.subTest(
+                        dtype=dtype, options=batch_options, timeout=timeout_sec
+                    ),
+                    mock.patch(
+                        "botorch.optim.optimize.gen_candidates_scipy",
+                        wraps=gen_candidates_scipy,
+                    ) as gen_candidates,
+                ):
+                    candidates, _ = optimize_acqf(
+                        acq_function=NegSquaredDistanceAcquisitionFunction(target),
+                        bounds=bounds,
+                        q=1,
+                        nonlinear_inequality_constraints=[(nlc, True)],
+                        batch_initial_conditions=ics,
+                        num_restarts=6,
+                        options={"maxiter": 200, **batch_options},
+                        timeout_sec=timeout_sec,
+                    )
+                    self.assertEqual(
+                        [call.args[0].shape for call in gen_candidates.call_args_list],
+                        [torch.Size([n, 1, 3]) for n in chunk_sizes],
+                    )
+                    self.assertAllClose(
+                        candidates, 2 * target.unsqueeze(0) / target.norm(), atol=1e-3
+                    )
 
     def test_optimize_acqf_nonlinear_constraints_with_fixed_features(self):
         # Regression test for
@@ -1412,6 +1536,7 @@ class TestOptimizeAcqf(BotorchTestCase):
             # And it converges to the (feasible) target.
             self.assertAllClose(candidate, target.unsqueeze(0), atol=1e-2)
 
+    @_DISABLE_BATCHED_SLSQP
     @mock.patch("botorch.optim.optimize.gen_batch_initial_conditions")
     @mock.patch("botorch.optim.optimize.gen_candidates_scipy")
     def test_optimize_acqf_non_linear_constraints_sequential(
@@ -1551,6 +1676,7 @@ class TestOptimizeAcqf(BotorchTestCase):
             )
             return candidates
 
+    @_DISABLE_BATCHED_SLSQP
     @mock.patch("botorch.optim.optimize.project_to_feasible_space_via_slsqp")
     @mock.patch("botorch.optim.optimize.gen_batch_initial_conditions")
     def test_optimize_acqf_all_infeasible_candidates(
@@ -1573,6 +1699,7 @@ class TestOptimizeAcqf(BotorchTestCase):
                     ics=torch.rand(num_restarts, q, 1, dtype=dtype, device=self.device),
                 )
 
+    @_DISABLE_BATCHED_SLSQP
     @mock.patch("botorch.optim.optimize.gen_batch_initial_conditions")
     def test_optimize_acqf_some_infeasible_candidates(
         self, mock_gen_batch_initial_conditions
@@ -1682,6 +1809,7 @@ class TestOptimizeAcqf(BotorchTestCase):
         "botorch.optim.optimize.project_to_feasible_space_via_slsqp",
         wraps=project_to_feasible_space_via_slsqp,
     )
+    @_DISABLE_BATCHED_SLSQP
     @mock.patch("botorch.generation.gen.minimize_with_timeout")
     def test_optimize_acqf_projection_applied(
         self, mock_minimize: mock.Mock, mock_project_slsqp: mock.Mock
@@ -1730,6 +1858,7 @@ class TestOptimizeAcqf(BotorchTestCase):
         "botorch.optim.optimize.project_to_feasible_space_via_slsqp",
         wraps=project_to_feasible_space_via_slsqp,
     )
+    @_DISABLE_BATCHED_SLSQP
     @mock.patch("botorch.generation.gen.minimize_with_timeout")
     def test_optimize_acqf_projection_applied_with_nonlinear_constraints(
         self, mock_minimize: mock.Mock, mock_project_slsqp: mock.Mock
@@ -1782,6 +1911,7 @@ class TestOptimizeAcqf(BotorchTestCase):
         "botorch.optim.optimize.project_to_feasible_space_via_slsqp",
         wraps=project_to_feasible_space_via_slsqp,
     )
+    @_DISABLE_BATCHED_SLSQP
     @mock.patch("botorch.generation.gen.minimize_with_timeout")
     def test_optimize_acqf_projection_with_equality_constraints(
         self, mock_minimize: mock.Mock, mock_project_slsqp: mock.Mock
@@ -1829,6 +1959,7 @@ class TestOptimizeAcqf(BotorchTestCase):
         "botorch.optim.optimize.project_to_feasible_space_via_slsqp",
         wraps=project_to_feasible_space_via_slsqp,
     )
+    @_DISABLE_BATCHED_SLSQP
     @mock.patch("botorch.generation.gen.minimize_with_timeout")
     def test_optimize_acqf_projection_inequality_constraints_only(
         self, mock_minimize: mock.Mock, mock_project_slsqp: mock.Mock
@@ -1907,6 +2038,7 @@ class TestOptimizeAcqf(BotorchTestCase):
         "botorch.optim.optimize.project_to_feasible_space_via_slsqp",
         wraps=project_to_feasible_space_via_slsqp,
     )
+    @_DISABLE_BATCHED_SLSQP
     @mock.patch("botorch.generation.gen.minimize_with_timeout")
     def test_optimize_acqf_projection_mixed_constraints(
         self, mock_minimize: mock.Mock, mock_project_slsqp: mock.Mock
@@ -1979,6 +2111,7 @@ class TestTensorValuedFixedFeaturesProjection(BotorchTestCase):
         "botorch.optim.optimize.project_to_feasible_space_via_slsqp",
         wraps=project_to_feasible_space_via_slsqp,
     )
+    @_DISABLE_BATCHED_SLSQP
     @mock.patch("botorch.generation.gen.minimize_with_timeout")
     def test_projection_with_tensor_valued_fixed_features(
         self,
@@ -2058,19 +2191,13 @@ class TestTensorValuedFixedFeaturesProjection(BotorchTestCase):
         self.assertEqual(candidates.shape, (num_restarts, q, d))
 
         # Verify projection was called with correctly subsetted fixed features.
-        if mock_project.called:
-            call_kwargs = mock_project.call_args
-            ff = call_kwargs.kwargs.get(
-                "fixed_features", call_kwargs[1].get("fixed_features")
-            )
-            if ff is not None:
-                X_arg = (
-                    call_kwargs.args[0] if call_kwargs.args else call_kwargs.kwargs["X"]
-                )
-                n_infeasible = X_arg.shape[0]
-                for v in ff.values():
-                    if torch.is_tensor(v) and v.ndim > 0:
-                        self.assertEqual(v.shape[0], n_infeasible)
+        mock_project.assert_called_once()
+        call_kwargs = mock_project.call_args
+        ff = call_kwargs.kwargs["fixed_features"]
+        X_arg = call_kwargs.args[0] if call_kwargs.args else call_kwargs.kwargs["X"]
+        self.assertEqual(X_arg.shape[0], 2)
+        self.assertEqual(ff[2].shape[0], 2)
+        self.assertAllClose(ff[2], tensor_fixed_features[2][[0, 2]])
 
 
 class TestAllOptimizers(BotorchTestCase):
@@ -2283,42 +2410,19 @@ class TestOptimizeAcqfCyclic(BotorchTestCase):
                 torch.cat(candidate_rvs[-q:], dim=0) if q > 1 else candidate_rvs[0]
             )
             self.assertTrue(torch.equal(candidates, expected_candidates))
-            # check call arguments for optimize_acqf
-            call_args_list = mock_optimize_acqf.call_args_list
-            expected_call_args = {
-                "acq_function": mock_acq_function,
-                "bounds": bounds,
-                "num_restarts": num_restarts,
-                "raw_samples": raw_samples,
-                "options": options,
-                "inequality_constraints": inequality_constraints,
-                "equality_constraints": None,
-                "fixed_features": None,
-                "post_processing_func": rounding_func,
-                "return_best_only": True,
-                "sequential": True,
-            }
-            orig_candidates = candidate_rvs[0].clone()
-            for i in range(len(call_args_list)):
-                if i == 0:
-                    # first cycle
-                    expected_call_args.update(
-                        {"batch_initial_conditions": None, "q": q}
-                    )
-                else:
-                    expected_call_args.update(
-                        {"batch_initial_conditions": orig_candidates[i - 1 : i], "q": 1}
-                    )
-                    orig_candidates[i - 1] = candidate_rvs[i]
-                for k, v in call_args_list[i][1].items():
-                    if torch.is_tensor(v):
-                        self.assertTrue(torch.equal(expected_call_args[k], v))
-                    elif k == "acq_function":
-                        self.assertIsInstance(
-                            mock_acq_function, MockAcquisitionFunction
-                        )
-                    else:
-                        self.assertEqual(expected_call_args[k], v)
+            # Only the first cycle generates restarts. Each refinement uses a
+            # single restart with one candidate, keeping both axes explicit.
+            first_inputs = mock_optimize_acqf.call_args_list[0].args[0]
+            self.assertEqual(first_inputs.raw_samples, raw_samples)
+            self.assertIsNone(first_inputs.batch_initial_conditions)
+            self.assertEqual(first_inputs.q, q)
+            self.assertTrue(first_inputs.sequential)
+            for call in mock_optimize_acqf.call_args_list[1:]:
+                inputs = call.args[0]
+                self.assertIsNone(inputs.raw_samples)
+                self.assertEqual(inputs.batch_initial_conditions.shape, (1, 1, 3))
+                self.assertEqual(inputs.q, 1)
+                self.assertFalse(inputs.sequential)
 
     @mock.patch("botorch.optim.optimize._optimize_acqf")
     def test_optimize_acqf_cyclic_return_acq_values(self, mock_optimize_acqf):

@@ -322,6 +322,28 @@ class FastPartitioning(BoxDecomposition, ABC):
         else:
             super().partition_space()
 
+    def _get_initial_local_upper_bounds(self) -> tuple[Tensor, Tensor]:
+        r"""Get the initial local upper bounds and defining points.
+
+        This assumes minimization.
+        """
+        U = self._neg_ref_point.unsqueeze(-2).clone()
+        # initialize defining points to be the dummy points \hat{z} that are
+        # defined in Sec 2.1 in [Lacour17]_. Note that in [Lacour17]_, outcomes
+        # are assumed to be between [0,1], so they used 0 rather than -inf.
+        Z = torch.zeros(
+            1,
+            self.num_outcomes,
+            self.num_outcomes,
+            dtype=self.Y.dtype,
+            device=self.Y.device,
+        )
+        for j in range(self.ref_point.shape[-1]):
+            # use ref point for maximization as the ideal point for minimization.
+            Z[0, j] = float("-inf")
+            Z[0, j, j] = U[0, j]
+        return U, Z
+
     def _partition_space(self):
         r"""Partition the non-dominated space into disjoint hypercells.
 
@@ -334,23 +356,8 @@ class FastPartitioning(BoxDecomposition, ABC):
             raise NotImplementedError(
                 "_partition_space does not support batch dimensions."
             )
-        # this assumes minimization
-        # initialize local upper bounds
-        self.register_buffer("_U", self._neg_ref_point.unsqueeze(-2).clone())
-        # initialize defining points to be the dummy points \hat{z} that are
-        # defined in Sec 2.1 in [Lacour17]_. Note that in [Lacour17]_, outcomes
-        # are assumed to be between [0,1], so they used 0 rather than -inf.
-        self._Z = torch.zeros(
-            1,
-            self.num_outcomes,
-            self.num_outcomes,
-            dtype=self.Y.dtype,
-            device=self.Y.device,
-        )
-        for j in range(self.ref_point.shape[-1]):
-            # use ref point for maximization as the ideal point for minimization.
-            self._Z[0, j] = float("-inf")
-            self._Z[0, j, j] = self._U[0, j]
+        U, self._Z = self._get_initial_local_upper_bounds()
+        self.register_buffer("_U", U)
         # incrementally update local upper bounds and defining points
         # for each new Pareto point
         self._U, self._Z = update_local_upper_bounds_incremental(

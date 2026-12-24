@@ -220,7 +220,7 @@ def scalarize_posterior_gpytorch(
         >>> weights = torch.tensor([0.5, 0.25])
         >>> mean, cov = scalarize_posterior_gpytorch(posterior, weights=weights)
         >>> mvn = MultivariateNormal(mean, cov)
-        >>> new_posterior = GPyTorchPosterior
+        >>> new_posterior = GPyTorchPosterior(mvn)
     """
     mean = posterior.mean
     q, m = mean.shape[-2:]
