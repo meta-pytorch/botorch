@@ -8,7 +8,12 @@ from __future__ import annotations
 
 import torch
 from botorch.exceptions.errors import UnsupportedError
-from botorch.sampling.pathwise.paths import PathDict, PathList, SamplePath
+from botorch.sampling.pathwise.paths import (
+    GeneralizedLinearPath,
+    PathDict,
+    PathList,
+    SamplePath,
+)
 from botorch.utils.testing import BotorchTestCase
 from torch.nn import ModuleDict, ModuleList
 
@@ -115,3 +120,35 @@ class TestGenericPaths(BotorchTestCase):
 
         del path_list[1]  # test __delitem__
         self.assertEqual((A,), tuple(path_list))
+
+    def test_generalized_linear_path_shared_features(self):
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        q, d = 5, 3
+        for sample_shape, batch_shape, x_batch_shape in (
+            ((), (), ()),
+            ((4,), (), ()),
+            ((4,), (2,), ()),  # features do not have a batch dimension
+            ((4,), (2,), (2,)),
+            ((4,), (2,), (1,)),
+            ((4, 6), (2,), (2,)),
+            ((0,), (2,), (2,)),
+            ((4,), (), (4,)),  # one set of inputs per sample
+            ((4,), (2,), (7, 4, 2)),
+        ):
+            with self.subTest(
+                sample_shape=sample_shape,
+                batch_shape=batch_shape,
+                x_batch_shape=x_batch_shape,
+            ):
+                weight = torch.rand(*sample_shape, *batch_shape, d, **tkwargs)
+                path = GeneralizedLinearPath(
+                    feature_map=torch.nn.Identity(), weight=weight
+                )
+                x = torch.rand(*x_batch_shape, q, d, requires_grad=True, **tkwargs)
+                expected = (x * weight.unsqueeze(-2)).sum(dim=-1)
+                output = path(x)
+                self.assertEqual(output.shape, expected.shape)
+                self.assertAllClose(output, expected)
+                (grad,) = torch.autograd.grad(output.square().sum(), x)
+                (expected_grad,) = torch.autograd.grad(expected.square().sum(), x)
+                self.assertAllClose(grad, expected_grad)
