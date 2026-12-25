@@ -604,7 +604,11 @@ def project_to_equality_constraints(
     b = torch.zeros(n_constraints, dtype=X.dtype, device=X.device)
 
     for i, (indices, coefficients, rhs) in enumerate(intra_constraints):
-        A[i, indices.long()] = coefficients.to(dtype=X.dtype, device=X.device)
+        A[i].index_put_(
+            (indices.long().view(-1),),
+            coefficients.to(dtype=X.dtype, device=X.device),
+            accumulate=True,
+        )
         b[i] = rhs
 
     # Compute residual = b - A @ x for each point.
