@@ -80,6 +80,9 @@ class LatentKroneckerGP(GPyTorchModel, ExactGP, FantasizeMixin):
         ...     samples = model.posterior(test_X, test_T).rsample()
     """
 
+    # Pathwise conditioning samples cannot reuse a cached Cholesky factor.
+    _supports_cache_root = False
+
     def __init__(
         self,
         train_X: Tensor,

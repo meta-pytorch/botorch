@@ -5,6 +5,7 @@
 # LICENSE file in the root directory of this source tree.
 
 import warnings
+from functools import partial
 from unittest import mock
 
 import torch
@@ -12,16 +13,30 @@ from botorch.acquisition.cached_cholesky import (
     CachedCholeskyMCSamplerMixin,
     supports_cache_root,
 )
+from botorch.acquisition.logei import qLogNoisyExpectedImprovement
 from botorch.acquisition.monte_carlo import MCAcquisitionFunction
-from botorch.acquisition.objective import GenericMCObjective, MCAcquisitionObjective
+from botorch.acquisition.multi_objective.logei import (
+    qLogNoisyExpectedHypervolumeImprovement,
+)
+from botorch.acquisition.objective import (
+    GenericMCObjective,
+    LinearMCObjective,
+    MCAcquisitionObjective,
+)
 from botorch.exceptions.warnings import BotorchWarning
-from botorch.models import SingleTaskGP
+from botorch.models import SingleTaskGP, SingleTaskVariationalGP
 from botorch.models.deterministic import GenericDeterministicModel
+from botorch.models.empirical_gps import (
+    MultiOutputEmpiricalOneDimensionalGP,
+    MultiTaskEmpiricalOneDimensionalGP,
+)
+from botorch.models.fully_bayesian import FullyBayesianLinearSingleTaskGP
 from botorch.models.higher_order_gp import HigherOrderGP
+from botorch.models.latent_kronecker_gp import LatentKroneckerGP
 from botorch.models.model import Model, ModelList
 from botorch.models.model_list_gp_regression import ModelListGP
 from botorch.models.multitask import KroneckerMultiTaskGP, MultiTaskGP
-from botorch.models.transforms.outcome import Log
+from botorch.models.transforms.outcome import ChainedOutcomeTransform, Log, Standardize
 from botorch.sampling.normal import IIDNormalSampler, MCSampler
 from botorch.utils.low_rank import extract_batch_covar
 from botorch.utils.testing import BotorchTestCase, MockModel, MockPosterior
@@ -201,12 +216,17 @@ class TestCachedCholeskyMCSamplerMixin(BotorchTestCase):
                 self.assertFalse(acqf._cache_root)
 
     def test_unsupported_models_have_supports_cache_root_false(self):
-        """Test that MultiTaskGP, KroneckerMultiTaskGP, and HigherOrderGP
-        set _supports_cache_root = False as a class attribute."""
+        """Test that MultiTaskGP, KroneckerMultiTaskGP, HigherOrderGP,
+        MultiTaskEmpiricalOneDimensionalGP, MultiOutputEmpiricalOneDimensionalGP,
+        and LatentKroneckerGP set _supports_cache_root = False as a class
+        attribute."""
         # Check the class attribute directly
         self.assertFalse(MultiTaskGP._supports_cache_root)
         self.assertFalse(KroneckerMultiTaskGP._supports_cache_root)
         self.assertFalse(HigherOrderGP._supports_cache_root)
+        self.assertFalse(MultiTaskEmpiricalOneDimensionalGP._supports_cache_root)
+        self.assertFalse(MultiOutputEmpiricalOneDimensionalGP._supports_cache_root)
+        self.assertFalse(LatentKroneckerGP._supports_cache_root)
 
         # Check that instances also have the attribute set to False
         tkwargs = {"device": self.device, "dtype": torch.double}
@@ -233,6 +253,82 @@ class TestCachedCholeskyMCSamplerMixin(BotorchTestCase):
         hogp = HigherOrderGP(train_X, train_Y)
         self.assertFalse(hogp._supports_cache_root)
         self.assertFalse(supports_cache_root(hogp))
+
+    def test_noisy_improvement_with_default_cache_root(self):
+        tkwargs = {"device": self.device, "dtype": torch.double}
+        X = torch.linspace(0, 1, 8, **tkwargs).unsqueeze(-1)
+        curves = torch.rand(10, 8, 2, **tkwargs)
+        long_X = torch.cat([X, torch.arange(8, **tkwargs).view(-1, 1) % 2], dim=-1)
+        linear_gp, chained_gp, standardized_gp = (
+            FullyBayesianLinearSingleTaskGP(
+                X, torch.rand(8, 1, **tkwargs), outcome_transform=transform
+            )
+            for transform in (
+                None,
+                ChainedOutcomeTransform(),
+                ChainedOutcomeTransform(standardize=Standardize(m=1)),
+            )
+        )
+        for model in (linear_gp, chained_gp, standardized_gp):
+            model.load_mcmc_samples(
+                model.pyro_model.get_dummy_mcmc_samples(num_mcmc_samples=3, **tkwargs)
+            )
+        variational_gp = SingleTaskVariationalGP(X, torch.rand(8, 1, **tkwargs))
+        multioutput_variational_gp = SingleTaskVariationalGP(
+            X, torch.rand(8, 2, **tkwargs), num_outputs=2
+        )
+        models = [
+            MultiTaskEmpiricalOneDimensionalGP(
+                train_X=long_X,
+                train_Y=torch.rand(8, 1, **tkwargs),
+                task_feature=-1,
+                historical_Xs=[X, X],
+                historical_Ys=list(curves.permute(2, 0, 1)),
+            ),
+            MultiOutputEmpiricalOneDimensionalGP(
+                train_X=X,
+                train_Y=torch.rand(8, 2, **tkwargs),
+                historical_X=X,
+                historical_Y=curves,
+            ),
+            LatentKroneckerGP(X, X[:1], torch.rand(8, 1, **tkwargs)),
+            LatentKroneckerGP(X, X[:2], torch.rand(8, 2, **tkwargs)),
+            variational_gp,
+            multioutput_variational_gp,
+            linear_gp,
+            chained_gp,
+            standardized_gp,
+        ]
+        test_X = torch.rand(3, 2, 1, **tkwargs)
+        sampler = partial(IIDNormalSampler, sample_shape=torch.Size([4]), seed=0)
+        for model in models:
+            model.eval()
+            num_outputs = model.num_outputs
+            acqfs = [
+                partial(
+                    qLogNoisyExpectedImprovement,
+                    objective=LinearMCObjective(torch.ones(num_outputs, **tkwargs)),
+                )
+            ]
+            if num_outputs > 1:
+                acqfs.append(
+                    partial(
+                        qLogNoisyExpectedHypervolumeImprovement,
+                        ref_point=[0.0] * num_outputs,
+                    )
+                )
+            for acqf in acqfs:
+                with self.subTest(model=type(model).__name__, acqf=acqf.func.__name__):
+                    kwargs = {"model": model, "X_baseline": X, "prune_baseline": False}
+                    value = acqf(**kwargs, sampler=sampler())(test_X)
+                    self.assertEqual(value.shape, torch.Size([3]))
+                    self.assertTrue(value.isfinite().all())
+        # Models whose cached path works keep using it.
+        self.assertTrue(supports_cache_root(variational_gp))
+        self.assertTrue(supports_cache_root(standardized_gp))
+        self.assertFalse(supports_cache_root(multioutput_variational_gp))
+        self.assertFalse(supports_cache_root(linear_gp))
+        self.assertFalse(supports_cache_root(chained_gp))
 
     def test_get_f_X_samples(self):
         sample_cached_cholesky_path = (

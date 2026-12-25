@@ -148,7 +148,6 @@ class MultiTaskGP(ExactGP, MultiTaskGPyTorchModel, FantasizeMixin):
     """
 
     _supports_batched_models = False
-    _supports_cache_root = False
 
     def __init__(
         self,

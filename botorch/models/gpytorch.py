@@ -926,6 +926,8 @@ class MultiTaskGPyTorchModel(GPyTorchModel, ABC):
     "long-format" multi-task GP in the style of ``MultiTaskGP``.
     """
 
+    _supports_cache_root = False
+
     def _extract_targets_and_noise(self) -> tuple[Tensor, Tensor | None]:
         r"""Extract targets and noise variance for multi-task models.
 
