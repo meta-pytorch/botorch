@@ -132,6 +132,10 @@ class ApproximateGPyTorchModel(GPyTorchModel):
     def num_outputs(self):
         return self._desired_num_outputs
 
+    @property
+    def _supports_cache_root(self) -> bool:
+        return self.num_outputs == 1
+
     def eval(self) -> Self:
         r"""Puts the model in ``eval`` mode."""
         return Module.eval(self)

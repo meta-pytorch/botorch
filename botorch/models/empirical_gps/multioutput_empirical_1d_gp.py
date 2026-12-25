@@ -398,6 +398,8 @@ class MultiOutputEmpiricalOneDimensionalGP(ExactGP, GPyTorchModel):
         per-output models on your own data rather than assuming either way.
     """
 
+    _supports_cache_root = False
+
     def __init__(
         self,
         train_X: Tensor,

@@ -58,7 +58,7 @@ from botorch.models.transforms.input import (
     Normalize,
     Warp,
 )
-from botorch.models.transforms.outcome import OutcomeTransform
+from botorch.models.transforms.outcome import OutcomeTransform, Standardize
 from botorch.models.transforms.utils import kumaraswamy_warp, subset_transform
 from botorch.models.utils import validate_input_scaling
 from botorch.models.utils.gpytorch_modules import MIN_INFERRED_NOISE_LEVEL
@@ -1218,6 +1218,15 @@ class FullyBayesianLinearSingleTaskGP(AbstractFullyBayesianSingleTaskGP):
     """
 
     _pyro_model_class: type[PyroModel] = LinearPyroModel
+
+    @property
+    def _supports_cache_root(self) -> bool:
+        # The cached path needs the rescaling of `Standardize`; without it, the
+        # covariance stays low rank.
+        transform = getattr(self, "outcome_transform", None)
+        return transform is not None and any(
+            isinstance(m, Standardize) for m in transform.modules()
+        )
 
     @property
     def median_weight_variance(self) -> Tensor:
