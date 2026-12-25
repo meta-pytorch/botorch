@@ -993,7 +993,7 @@ def sparse_to_dense_constraints(
     A = torch.zeros(len(constraints), d, dtype=_t.dtype, device=_t.device)
     b = torch.zeros(len(constraints), 1, dtype=_t.dtype, device=_t.device)
     for i, (indices, coefficients, rhs) in enumerate(constraints):
-        A[i, indices.long()] = coefficients
+        A[i].index_put_((indices.long(),), coefficients, accumulate=True)
         b[i] = rhs
     return A, b
 
