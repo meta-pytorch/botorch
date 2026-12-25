@@ -46,11 +46,15 @@ from threadpoolctl import threadpool_limits
 from torch import Tensor
 from torch.optim import Optimizer
 
-SCIPY_MIN_VERSION: int = 13
-SCIPY_UNTESTED_VERSION: int = 19
+# (major, minor), the batched solvers support SCIPY_MIN_VERSION <= SciPy version
+# < SCIPY_UNTESTED_VERSION.
+SCIPY_MIN_VERSION: tuple[int, int] = (1, 13)
+SCIPY_UNTESTED_VERSION: tuple[int, int] = (2, 1)
 _BATCHED_SCIPY_SUPPORTED = check_scipy_version_at_least(
-    minor=SCIPY_MIN_VERSION
-) and not check_scipy_version_at_least(minor=SCIPY_UNTESTED_VERSION)
+    major=SCIPY_MIN_VERSION[0], minor=SCIPY_MIN_VERSION[1]
+) and not check_scipy_version_at_least(
+    major=SCIPY_UNTESTED_VERSION[0], minor=SCIPY_UNTESTED_VERSION[1]
+)
 
 if _BATCHED_SCIPY_SUPPORTED:
     # The batched solvers use private SciPy APIs.
@@ -670,8 +674,9 @@ def _get_scipy_optimizer_settings(
             )
     if not _BATCHED_SCIPY_SUPPORTED:
         why_not_fast_path.append(
-            f"Batched solvers need SciPy >=1.{SCIPY_MIN_VERSION}, "
-            f"<1.{SCIPY_UNTESTED_VERSION}."
+            "Batched solvers need SciPy "
+            f">={'.'.join(map(str, SCIPY_MIN_VERSION))}, "
+            f"<{'.'.join(map(str, SCIPY_UNTESTED_VERSION))}."
         )
     return method, minimize_options, why_not_fast_path
 
