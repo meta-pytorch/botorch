@@ -68,7 +68,7 @@ def check_scipy_version_at_least(minor: int, major: int = 1) -> bool:
 
     Parameters
     ----------
-    major: The major version to at least fulfill, always 1 for our purposes.
+    major: The major version to at least fulfill.
     minor: The minor version as an int.
 
     Returns

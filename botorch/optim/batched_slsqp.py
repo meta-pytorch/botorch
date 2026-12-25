@@ -17,7 +17,7 @@ acquisition function call), and scatter the answers back. In contrast to summing
 the restarts into one big problem, the solves stay fully independent (own BFGS
 matrix, merit function, line search and stopping test).
 
-This file explicitly supports all SciPy versions from 1.13 to 1.18. It might
+This file explicitly supports all SciPy versions from 1.13 to 2.0. It might
 break for higher versions, as it uses internal APIs. In SciPy 1.16 the core of
 SLSQP was ported from FORTRAN to C, changing its interface (explicit state
 dictionary instead of many scalar arguments, no augmented gradient / constraint
