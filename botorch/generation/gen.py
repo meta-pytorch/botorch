@@ -80,7 +80,8 @@ def gen_candidates_scipy(
     We use SLSQP, if constraints are present, and LBFGS-B otherwise.
     The batched solvers optimize each restart independently. The
     ``scipy.optimize.minimize`` fallback can combine restarts into a single
-    optimization problem by summing their acquisition values.
+    problem by summing their acquisition values. For L-BFGS-B, it optimizes
+    restarts independently by default.
 
     Args:
         initial_conditions: Starting points for optimization, with shape
@@ -113,8 +114,11 @@ def gen_candidates_scipy(
             and SLSQP if inequality or equality constraints are present. If
             ``with_grad=False``, then we use a two-point finite difference estimate
             of the gradient.
-            ``max_optimization_problem_aggregation_size`` limits how many restarts
-            are combined into one SciPy problem. It applies only to the fallback.
+            ``max_optimization_problem_aggregation_size`` controls how many restarts
+            are combined into one SciPy problem. It defaults to 1 for L-BFGS-B
+            and applies only to the fallback. Values greater than 1 couple their
+            line searches and may worsen the best candidate even when the summed
+            objective improves.
             Use ``batch_limit`` in ``optimize_acqf`` to limit the number of restarts
             evaluated together by either solver.
         fixed_features: Mapping[int, float | Tensor] | None,
@@ -296,10 +300,12 @@ def gen_candidates_scipy(
             _process_scipy_result(res=res, options=options)
 
     else:
-        # In this case we optimize multiple initial conditions in a single
-        # problem, up to max_optimization_problem_aggregation_size at a time.
+        # Optimize L-BFGS-B restarts independently so a shared line search cannot
+        # sacrifice the best restart to improve the summed objective of the others.
+        # Retain the existing aggregation behavior for other methods.
         max_optimization_problem_aggregation_size = options.get(
-            "max_optimization_problem_aggregation_size", len(clamped_candidates)
+            "max_optimization_problem_aggregation_size",
+            1 if method == "L-BFGS-B" else len(clamped_candidates),
         )
 
         if use_parallel_mode is not False:
@@ -330,6 +336,23 @@ def gen_candidates_scipy(
             max_optimization_problem_aggregation_size
         )
         for i, candidates_ in enumerate(split_candidates):
+            start = i * max_optimization_problem_aggregation_size
+            end = start + len(candidates_)
+            # Per-restart bounds need to be split along with the candidates.
+            lower_bounds_ = (
+                lower_bounds[start:end]
+                if isinstance(lower_bounds, Tensor)
+                and lower_bounds.ndim == 3
+                and lower_bounds.shape[0] == len(clamped_candidates)
+                else lower_bounds
+            )
+            upper_bounds_ = (
+                upper_bounds[start:end]
+                if isinstance(upper_bounds, Tensor)
+                and upper_bounds.ndim == 3
+                and upper_bounds.shape[0] == len(clamped_candidates)
+                else upper_bounds
+            )
             if fixed_features:
                 fixed_features_ = {
                     k: (
@@ -355,8 +378,8 @@ def gen_candidates_scipy(
             )
             bounds = make_scipy_bounds(
                 X=candidates_,
-                lower_bounds=lower_bounds,
-                upper_bounds=upper_bounds,
+                lower_bounds=lower_bounds_,
+                upper_bounds=upper_bounds_,
             )
 
             f_np_wrapper_ = partial(
@@ -367,8 +390,8 @@ def gen_candidates_scipy(
             candidates_ = _project_to_equality_constraints_and_clamp(
                 X=candidates_,
                 equality_constraints=unfixed_eq,
-                lower_bounds=lower_bounds,
-                upper_bounds=upper_bounds,
+                lower_bounds=lower_bounds_,
+                upper_bounds=upper_bounds_,
             )
 
             x0 = candidates_.flatten()

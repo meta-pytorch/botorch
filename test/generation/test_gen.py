@@ -15,6 +15,7 @@ from botorch.acquisition import (
     qExpectedImprovement,
     qKnowledgeGradient,
 )
+from botorch.acquisition.acquisition import AcquisitionFunction
 from botorch.exceptions.errors import OptimizationGradientError, UnsupportedError
 from botorch.exceptions.warnings import OptimizationWarning
 from botorch.fit import fit_gpytorch_mll
@@ -76,6 +77,51 @@ class TestBaseCandidateGeneration(BotorchTestCase):
 
 
 class TestGenCandidates(TestBaseCandidateGeneration):
+    def test_scipy_fallback_preserves_best_initial_candidate(self) -> None:
+        class SharpPeak(AcquisitionFunction):
+            def __init__(self) -> None:
+                super().__init__(model=None)
+
+            def forward(self, X: torch.Tensor) -> torch.Tensor:
+                return -torch.sqrt((X - 0.25) ** 2 + 1e-5).sum(dim=(-1, -2))
+
+        acqf = SharpPeak()
+        initial_conditions = torch.tensor(
+            [[[0.23]], [[0.9]]], device=self.device, dtype=torch.double
+        )
+        initial_values = acqf(initial_conditions)
+
+        candidates, values = gen_candidates_scipy(
+            initial_conditions=initial_conditions,
+            acquisition_function=acqf,
+            lower_bounds=0,
+            upper_bounds=1,
+            options={"maxiter": 1},
+            use_parallel_mode=False,
+        )
+
+        self.assertEqual(candidates.shape, initial_conditions.shape)
+        self.assertGreater(values.max(), initial_values.max())
+
+    def test_scipy_fallback_with_restart_specific_bounds(self) -> None:
+        initial_conditions = torch.full(
+            (2, 1, 1), 0.05, device=self.device, dtype=torch.double
+        )
+        upper_bounds = torch.tensor(
+            [[[0.2]], [[0.8]]], device=self.device, dtype=torch.double
+        )
+
+        candidates, values = gen_candidates_scipy(
+            initial_conditions=initial_conditions,
+            acquisition_function=MockAcquisitionFunction(),
+            lower_bounds=0,
+            upper_bounds=upper_bounds,
+            use_parallel_mode=False,
+        )
+
+        torch.testing.assert_close(candidates, upper_bounds)
+        torch.testing.assert_close(values, upper_bounds.flatten())
+
     def test_gen_candidates(
         self,
         gen_candidates=gen_candidates_scipy,
