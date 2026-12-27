@@ -29,14 +29,18 @@ References
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from math import ceil
 
 import torch
 from botorch.acquisition.multi_objective.objective import (
     IdentityMCMultiOutputObjective,
     MCMultiOutputObjective,
 )
-from botorch.acquisition.risk_measures import CVaR, RiskMeasureMCObjective, VaR
+from botorch.acquisition.risk_measures import (
+    _get_alpha_count,
+    CVaR,
+    RiskMeasureMCObjective,
+    VaR,
+)
 from botorch.exceptions.errors import UnsupportedError
 from botorch.exceptions.warnings import BotorchWarning
 from botorch.models.model import Model
@@ -325,7 +329,8 @@ class MVaR(MultiOutputRiskMeasureMCObjective):
         # independent VaR of each objective. Hence, we only need to
         # consider the unique outcomes that are less than or equal to
         # the VaR of the independent objectives
-        var_alpha_idx = ceil(self.alpha * self.n_w) - 1
+        alpha_count = _get_alpha_count(alpha=self.alpha, n_w=self.n_w)
+        var_alpha_idx = alpha_count - 1
         Y_sorted = Y.topk(Y.shape[0] - var_alpha_idx, dim=0, largest=False).values
         unique_outcomes_list = []
         for i in range(m):
@@ -358,8 +363,6 @@ class MVaR(MultiOutputRiskMeasureMCObjective):
             slices = tuple(slice(s_idx, None) for s_idx in starting_idcs)
             counter_tensor[slices] += 1
 
-        # Get the count alpha-level points should have.
-        alpha_count = ceil(self.alpha * self.n_w)
         # Get the alpha level indices.
         alpha_level_indices = (counter_tensor == alpha_count).nonzero(as_tuple=False)
         # If there are no exact alpha level points, get the smallest alpha' > alpha
@@ -417,7 +420,8 @@ class MVaR(MultiOutputRiskMeasureMCObjective):
         # independent VaR of each objective. Hence, we only need to
         # consider the unique outcomes that are less than or equal to
         # the VaR of the independent objectives
-        var_alpha_idx = ceil(self.alpha * self.n_w) - 1
+        alpha_count = _get_alpha_count(alpha=self.alpha, n_w=self.n_w)
+        var_alpha_idx = alpha_count - 1
         n_points = Y.shape[-2] - var_alpha_idx
         Y_sorted = Y.topk(n_points, dim=-2, largest=False).values
         # ``y_grid`` is the grid formed by all inputs in each batch.
@@ -445,8 +449,6 @@ class MVaR(MultiOutputRiskMeasureMCObjective):
             )
         # Get the non-normalized CDF.
         cdf = (Y.unsqueeze(-2) >= y_grid.unsqueeze(-3)).all(dim=-1).sum(dim=-2)
-        # Get the alpha level points
-        alpha_count = ceil(self.alpha * self.n_w)
         # NOTE: Need to loop here since mvar may have different shapes.
         mvar = []
         for b in range(batch):
