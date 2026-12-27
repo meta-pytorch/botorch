@@ -22,12 +22,19 @@ see also [Hong2014review]_.
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from math import ceil
 
 import torch
 from botorch.acquisition.multi_objective.objective import IdentityMCMultiOutputObjective
 from botorch.acquisition.objective import IdentityMCObjective, MCAcquisitionObjective
 from torch import Tensor
+
+
+def _get_alpha_count(alpha: float, n_w: int) -> int:
+    """Return the smallest count whose empirical probability reaches alpha."""
+    # Compare probabilities instead of taking ceil(alpha * n_w). The product
+    # can round just above an integer (0.55 * 100) or down to one.
+    count = int(alpha * n_w)
+    return count + int(count / n_w < alpha)
 
 
 class RiskMeasureMCObjective(MCAcquisitionObjective, ABC):
@@ -145,7 +152,7 @@ class CVaR(RiskMeasureMCObjective):
         if not 0 < alpha <= 1:
             raise ValueError("alpha must be in (0.0, 1.0]")
         self.alpha = alpha
-        self.alpha_idx = ceil(n_w * alpha) - 1
+        self.alpha_idx = _get_alpha_count(alpha=alpha, n_w=n_w) - 1
 
     def forward(self, samples: Tensor, X: Tensor | None = None) -> Tensor:
         r"""Calculate the CVaR corresponding to the given samples.

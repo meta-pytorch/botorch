@@ -253,6 +253,16 @@ class TestMultiOutputWorstCase(BotorchTestCase):
 
 
 class TestMVaR(BotorchTestCase):
+    def test_empirical_probability_boundary(self):
+        # Both objectives increase together, so the frontier is a single point.
+        # Exactly 14 of 25 outcomes dominate or equal (12, 24).
+        values = torch.arange(1, 26, device=self.device, dtype=torch.double)
+        samples = torch.stack([values, 2 * values], dim=-1)
+        for use_counting in (False, True):
+            with self.subTest(use_counting=use_counting):
+                mvar = MVaR(n_w=25, alpha=0.56, use_counting=use_counting)
+                torch.testing.assert_close(mvar(samples), samples[11:12])
+
     def test_mvar(self):
         with self.assertRaises(ValueError):
             MVaR(n_w=5, alpha=3.0)

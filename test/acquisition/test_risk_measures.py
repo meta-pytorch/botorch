@@ -4,6 +4,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+from math import nextafter
 
 import torch
 from botorch.acquisition.objective import LinearMCObjective
@@ -130,6 +131,24 @@ class TestCVaR(BotorchTestCase):
 
 
 class TestVaR(BotorchTestCase):
+    def test_empirical_probability_boundary(self):
+        # 55 of the 100 outcomes are at least 46, but 0.55 * 100 rounds up.
+        samples = torch.arange(1, 101, device=self.device, dtype=torch.double).view(
+            -1, 1
+        )
+        for alpha, cutoff in (
+            (0.55, 46),
+            (nextafter(0.55, 1.0), 45),
+            (0.95, 6),
+            (nextafter(0.95, 1.0), 5),
+        ):
+            with self.subTest(alpha=alpha):
+                self.assertEqual(VaR(alpha=alpha, n_w=100)(samples).item(), cutoff)
+                self.assertEqual(
+                    CVaR(alpha=alpha, n_w=100)(samples).item(),
+                    samples[:cutoff].mean().item(),
+                )
+
     def test_var(self):
         for dtype in (torch.float, torch.double):
             obj = VaR(alpha=0.5, n_w=3)
