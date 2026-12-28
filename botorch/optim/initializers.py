@@ -46,6 +46,8 @@ from botorch.acquisition.multi_objective.monte_carlo import (
     qExpectedHypervolumeImprovement,
     qNoisyExpectedHypervolumeImprovement,
 )
+from botorch.acquisition.penalized import PenalizedAcquisitionFunction
+from botorch.acquisition.utils import isinstance_af
 from botorch.exceptions.errors import BotorchTensorDimensionError, UnsupportedError
 from botorch.exceptions.warnings import (
     BadInitialCandidatesWarning,
@@ -1283,6 +1285,9 @@ def sample_points_around_best(
 def is_nonnegative(acq_function: AcquisitionFunction) -> bool:
     r"""Determine whether a given acquisition function is non-negative.
 
+    Accepts wrapped non-negative acquisition functions, except for
+    PenalizedAcquisitionFunction.
+
     Args:
         acq_function: The ``AcquisitionFunction`` instance.
 
@@ -1294,7 +1299,7 @@ def is_nonnegative(acq_function: AcquisitionFunction) -> bool:
         >>> qEI = qExpectedImprovement(model, best_f=0.1)
         >>> is_nonnegative(qEI)  # returns True
     """
-    return isinstance(
+    return isinstance_af(
         acq_function,
         (
             ExpectedImprovement,
@@ -1308,4 +1313,4 @@ def is_nonnegative(acq_function: AcquisitionFunction) -> bool:
             qExpectedHypervolumeImprovement,
             qNoisyExpectedHypervolumeImprovement,
         ),
-    )
+    ) and not isinstance(acq_function, PenalizedAcquisitionFunction)
