@@ -81,6 +81,9 @@ def gen_candidates_scipy(
     The batched solvers optimize each restart independently. The
     ``scipy.optimize.minimize`` fallback can combine restarts into a single
     optimization problem by summing their acquisition values.
+    For deterministic, unconstrained acquisition functions without fixed
+    features, when the fallback groups multiple restarts together, each
+    returned candidate retains the initial point if its value was higher.
 
     Args:
         initial_conditions: Starting points for optimization, with shape
@@ -219,6 +222,7 @@ def gen_candidates_scipy(
         with_grad,
     )
 
+    fallback_initial_candidates = None
     if not why_not_fast_path and use_parallel_mode is not False:
         if method == "L-BFGS-B" and is_constrained:
             raise RuntimeWarning("Method L-BFGS-B cannot handle constraints.")
@@ -301,6 +305,17 @@ def gen_candidates_scipy(
         max_optimization_problem_aggregation_size = options.get(
             "max_optimization_problem_aggregation_size", len(clamped_candidates)
         )
+
+        # The summed objective can improve while a particular restart gets worse.
+        # Retain feasible initial candidates for an incumbent safeguard.
+        if (
+            not is_constrained
+            and not fixed_features
+            and len(original_initial_conditions_shape) == 3
+            and max_optimization_problem_aggregation_size > 1
+            and len(clamped_candidates) > 1
+        ):
+            fallback_initial_candidates = clamped_candidates.clone()
 
         if use_parallel_mode is not False:
             msg = (
@@ -457,6 +472,18 @@ def gen_candidates_scipy(
 
     with torch.no_grad():
         batch_acquisition = acquisition_function(clamped_candidates)
+        if fallback_initial_candidates is not None:
+            initial_acquisition = acquisition_function(fallback_initial_candidates)
+            # Compare corresponding t-batches, not the summed objective.
+            keep_initial = initial_acquisition > batch_acquisition
+            clamped_candidates = torch.where(
+                keep_initial[..., None, None],
+                fallback_initial_candidates,
+                clamped_candidates,
+            )
+            batch_acquisition = torch.where(
+                keep_initial, initial_acquisition, batch_acquisition
+            )
 
     return clamped_candidates, batch_acquisition
 
