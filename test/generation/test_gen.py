@@ -869,3 +869,36 @@ class TestRandomRestartOptimization(TestBaseCandidateGeneration):
                 batch_candidates=batch_candidates, batch_values=batch_acq_values
             )
             self.assertTrue(-EPS <= candidates <= 1 + EPS)
+
+
+class TestGroupedFallbackIncumbents(BotorchTestCase):
+    def test_keep_better_initial_candidate(self):
+        # The sum improves but the best restart gets strictly worse.
+        for dtype in (torch.float, torch.double):
+            with self.subTest(dtype=dtype):
+                tkwargs = {"dtype": dtype, "device": self.device}
+                acqf = _NegSquaredDistance(torch.tensor([[0.25]], **tkwargs))
+                ics = torch.tensor([[[0.25]], [[1.0]]], **tkwargs)
+                worse_best = torch.tensor([[[0.5]], [[0.5]]], **tkwargs)
+                self.assertGreater(
+                    acqf(worse_best).sum().item(), acqf(ics).sum().item()
+                )
+                self.assertLess(
+                    acqf(worse_best).max().item(), acqf(ics).max().item()
+                )
+                result = OptimizeResult(
+                    x=worse_best.cpu().numpy().flatten(), success=True, status=0
+                )
+                with mock.patch(
+                    "botorch.generation.gen.minimize_with_timeout", return_value=result
+                ):
+                    candidates, values = gen_candidates_scipy(
+                        initial_conditions=ics,
+                        acquisition_function=acqf,
+                        lower_bounds=0.0,
+                        upper_bounds=1.0,
+                        use_parallel_mode=False,
+                    )
+                expected = torch.tensor([[[0.25]], [[0.5]]], **tkwargs)
+                self.assertAllClose(candidates, expected)
+                self.assertAllClose(values, acqf(expected))
