@@ -1691,11 +1691,11 @@ class NumericToCategoricalEncoding(InputTransform):
                 a callable that encodes the categorical feature into a vector
                 representation.
             transform_on_train: A boolean indicating whether to apply the
-                transforms in train() mode. Default: False.
+                transforms in train() mode. Default: True.
             transform_on_eval: A boolean indicating whether to apply the
                 transform in eval() mode. Default: True.
             transform_on_fantasize: A boolean indicating whether to apply the
-                transform when called from within a ``fantasize`` call. Default: False.
+                transform when called from within a ``fantasize`` call. Default: True.
         """
         super().__init__()
         self.transform_on_train = transform_on_train
@@ -1814,11 +1814,11 @@ class OneHotToNumeric(InputTransform):
                 categorical feature to its cardinality. This assumes that categoricals
                 are one-hot encoded.
             transform_on_train: A boolean indicating whether to apply the
-                transforms in train() mode. Default: False.
+                transforms in train() mode. Default: True.
             transform_on_eval: A boolean indicating whether to apply the
                 transform in eval() mode. Default: True.
             transform_on_fantasize: A boolean indicating whether to apply the
-                transform when called from within a ``fantasize`` call. Default: False.
+                transform when called from within a ``fantasize`` call. Default: True.
         """
         super().__init__()
         self.transform_on_train = transform_on_train
