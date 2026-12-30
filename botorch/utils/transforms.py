@@ -47,23 +47,29 @@ def standardize(Y: Tensor) -> Tensor:
     return (Y - Y.mean(dim=stddim, keepdim=True)) / Y_std
 
 
-def _update_constant_bounds(bounds: Tensor) -> Tensor:
-    r"""If the lower and upper bounds are identical for a dimension, set
-    the upper bound to lower bound + 1.
+def _bounds_range(bounds: Tensor, update_constant_bounds: bool) -> Tensor:
+    r"""Returns ``bounds[1] - bounds[0]``, optionally with a range of one for the
+    dimensions whose lower and upper bounds are identical.
 
-    If any modification is needed, this will return a clone of the original
-    tensor to avoid in-place modification.
+    The range is set directly rather than moving the upper bound to
+    ``bounds[0] + 1``, which rounds back to ``bounds[0]`` (or past ``bounds[0] + 1``)
+    for large bounds, e.g. from ``2**24`` in single precision.
 
     Args:
         bounds: A ``2 x d``-dim tensor of lower and upper bounds.
+        update_constant_bounds: If ``True``, use a range of one for the dimensions
+            with identical lower and upper bounds.
 
     Returns:
-        A ``2 x d``-dim tensor of updated lower and upper bounds.
+        A ``d``-dim tensor with the range of each dimension.
     """
-    if (constant_dims := (bounds[1] == bounds[0])).any():
-        bounds = bounds.clone()
-        bounds[1, constant_dims] = bounds[0, constant_dims] + 1
-    return bounds
+    bounds_range = bounds[1] - bounds[0]
+    if update_constant_bounds:
+        constant_dims = bounds[1] == bounds[0]
+        bounds_range = torch.where(
+            constant_dims, torch.ones_like(bounds_range), bounds_range
+        )
+    return bounds_range
 
 
 def normalize(X: Tensor, bounds: Tensor, update_constant_bounds: bool = True) -> Tensor:
@@ -90,10 +96,7 @@ def normalize(X: Tensor, bounds: Tensor, update_constant_bounds: bool = True) ->
         >>> bounds = torch.stack([torch.zeros(3), 0.5 * torch.ones(3)])
         >>> X_normalized = normalize(X, bounds)
     """
-    bounds = (
-        _update_constant_bounds(bounds=bounds) if update_constant_bounds else bounds
-    )
-    return (X - bounds[0]) / (bounds[1] - bounds[0])
+    return (X - bounds[0]) / _bounds_range(bounds, update_constant_bounds)
 
 
 def unnormalize(
@@ -123,10 +126,7 @@ def unnormalize(
         >>> bounds = torch.stack([torch.zeros(3), 0.5 * torch.ones(3)])
         >>> X = unnormalize(X_normalized, bounds)
     """
-    bounds = (
-        _update_constant_bounds(bounds=bounds) if update_constant_bounds else bounds
-    )
-    return X * (bounds[1] - bounds[0]) + bounds[0]
+    return X * _bounds_range(bounds, update_constant_bounds) + bounds[0]
 
 
 def normalize_indices(indices: list[int] | None, d: int) -> list[int] | None:

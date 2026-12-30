@@ -179,6 +179,27 @@ class TestNormalizeAndUnnormalize(BotorchTestCase):
         X_unnormalized = unnormalize(X_normalized, bounds=bounds)
         self.assertAllClose(X_unnormalized, X)
 
+    def test_with_large_constant_bounds(self) -> None:
+        # lower + 1 is not representable for these constant bounds, so moving the
+        # upper bound to lower + 1 gives a range of zero or two instead of one.
+        for dtype, lower in (
+            (torch.float, 2.0**24),
+            (torch.float, 2.0**24 + 2),
+            (torch.double, 2.0**53),
+        ):
+            tkwargs = {"device": self.device, "dtype": dtype}
+            bounds = torch.tensor([[lower, 0.0], [lower, 4.0]], **tkwargs)
+            X = torch.tensor(
+                [[lower, 1.0], [lower + 2, 2.0], [lower - 2, 4.0]], **tkwargs
+            ).requires_grad_(True)
+            X_normalized = normalize(X, bounds=bounds)
+            expected = torch.tensor([[0.0, 0.25], [2.0, 0.5], [-2.0, 1.0]], **tkwargs)
+            self.assertTrue(torch.equal(X_normalized, expected))
+            self.assertTrue(torch.equal(unnormalize(X_normalized, bounds=bounds), X))
+            X_normalized.sum().backward()
+            expected_grad = torch.tensor([[1.0, 0.25]], **tkwargs).expand(3, 2)
+            self.assertTrue(torch.equal(X.grad, expected_grad))
+
 
 class BMIMTestClass(BotorchTestCase):
     @t_batch_mode_transform(assert_output_shape=False)
