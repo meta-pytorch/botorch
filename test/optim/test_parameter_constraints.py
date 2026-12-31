@@ -1112,6 +1112,20 @@ class TestProjectToEqualityConstraints(BotorchTestCase):
                     places=6,
                 )
 
+            # Test 5: Repeated indices contribute to the same coefficient
+            # 2 * x[0] - 0.5 * x[0] + x[1] = 1.0
+            eq_constraints_repeated = [
+                (
+                    torch.tensor([0, 0, 1], device=self.device),
+                    torch.tensor([2.0, -0.5, 1.0], dtype=dtype, device=self.device),
+                    1.0,
+                )
+            ]
+            projected = project_to_equality_constraints(X, eq_constraints_repeated)
+            self.assertAlmostEqual(
+                (1.5 * projected[0, 0, 0] + projected[0, 0, 1]).item(), 1.0, places=5
+            )
+
     def test_project_to_equality_constraints_skips_inter_point(self):
         for dtype in (torch.float, torch.double):
             inter_constraint = (
