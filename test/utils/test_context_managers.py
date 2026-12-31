@@ -122,6 +122,15 @@ class TestContextManagers(BotorchTestCase):
                 with module_rollback_ctx(module=self.module, checkpoint=checkpoint):
                     pass
 
+    def test_zero_grad_ctx_parameter_iterator(self) -> None:
+        module = torch.nn.Linear(2, 1)
+        x = torch.ones(1, 2)
+        module(x).sum().backward()
+        with zero_grad_ctx(module.parameters(), zero_on_exit=True):
+            self.assertTrue(all(p.grad.eq(0).all() for p in module.parameters()))
+            module(x).sum().backward()
+        self.assertTrue(all(p.grad.eq(0).all() for p in module.parameters()))
+
     def test_zero_grad_ctx(self):
         params = (Parameter(torch.rand(1)), Parameter(torch.rand(1)))
         sum(params).backward()
