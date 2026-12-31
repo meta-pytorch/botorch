@@ -10,7 +10,7 @@ Utilities for optimization.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any, NamedTuple
 
@@ -144,6 +144,10 @@ def zero_grad_ctx(
     zero_on_enter: bool = True,
     zero_on_exit: bool = False,
 ) -> Generator[None, None, None]:
+    # Iterators such as module.parameters() are exhausted by the first pass.
+    if zero_on_enter and zero_on_exit and isinstance(parameters, Iterator):
+        parameters = tuple(parameters)
+
     def zero_() -> None:
         for param in (
             parameters.values() if isinstance(parameters, dict) else parameters
