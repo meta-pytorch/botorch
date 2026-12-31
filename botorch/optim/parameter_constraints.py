@@ -606,7 +606,7 @@ def project_to_equality_constraints(
     for i, (indices, coefficients, rhs) in enumerate(intra_constraints):
         A[i].index_put_(
             (indices.long().view(-1),),
-            coefficients.to(dtype=X.dtype, device=X.device),
+            coefficients.to(dtype=X.dtype, device=X.device).reshape(-1),
             accumulate=True,
         )
         b[i] = rhs
